@@ -94,16 +94,18 @@
   $('#syncBtn').onclick = () => {
     if (!Store.loggedIn()) return;
     const s = openSheet('<h2>설정</h2>' +
-      '<div class="card"><div class="status">' + statusHtml() + '</div><div class="row"><div class="txt"><div class="t">' + esc(Store.conf.email) + '</div><div class="s">PC 내비서와 같은 기록</div></div><button class="btn outline" id="syncNow">지금 맞추기</button></div></div>' +
+      '<div class="card"><div class="status">' + statusHtml() + '</div><div class="row"><div class="txt"><div class="t">' + esc(Store.conf.email) + '</div><div class="s">PC 내비서와 같은 기록</div></div><button class="btn outline" id="syncNow">지금 맞추기</button></div>' +
+      '<div class="row"><div class="txt"><div class="t">로그인 비밀번호</div><div class="s">폰과 PC에서 같이 씁니다</div></div><button class="btn outline" id="pwChg">바꾸기</button></div></div>' +
       (D().vault ? '<div class="card"><div class="row"><div class="txt"><div class="t">가계부 비밀번호</div><div class="s">' + (Store.locked() ? '잠겨 있습니다' : '열려 있습니다. 5분 동안 안 쓰면 잠깁니다') + '</div></div>' + (Store.locked() ? '' : '<button class="btn outline" id="lockNow">잠그기</button>') + '</div></div>' : '') +
       '<div class="card"><div class="row"><div class="txt"><div class="t">일정 알림</div><div class="s">' + notifText() + '</div></div>' + (!Store.canPush() || Notification.permission === 'denied' ? '' : Store.pushOn() ? '<button class="btn outline" id="notifOff">끄기</button>' : '<button class="btn outline" id="notif">켜기</button>') + '</div>' + (Store.pushOn() ? '<div class="row"><div class="txt"><div class="s">1분 안에 이 폰으로 옵니다</div></div><button class="btn outline" id="notifTry">시험 알림</button></div>' +
         '<div class="row"><div class="txt"><div class="t">안 한 숙제 알림</div><div class="s">일일 숙제가 남았을 때만</div></div><select class="in" id="hwAt" aria-label="안 한 숙제 알림 시각">' + hwTimes().map(h => '<option value="' + h + '"' + (h === D().settings.hwAlarm ? ' selected' : '') + '>' + (h ? NB.Clock12(h) : '끄기') + '</option>').join('') + '</select></div>' : '') + '<div class="err" id="notifErr"></div></div>' +
       '<div class="field"><label>화면 모드</label><div class="seg" id="th">' + [['auto', '기기와 같게'], ['light', '밝게'], ['dark', '어둡게']].map(([k, n]) => '<button data-th="' + k + '" class="' + (k === theme ? 'on' : '') + '">' + n + '</button>').join('') + '</div></div>' +
-      '<p class="note">비밀번호를 걸고 바꾸는 것과 엑셀로 내보내기는 PC 내비서에서 해 주세요.</p>' +
+      '<p class="note">가계부 비밀번호를 걸고 바꾸는 것과 엑셀로 내보내기는 PC 내비서에서 해 주세요.</p>' +
       '<div class="foot"><button class="btn danger" id="logout">로그아웃</button><span style="flex:1"></span><button class="btn primary" id="close">닫기</button></div>');
     s.querySelector('#close').onclick = closeSheet;
     s.querySelectorAll('#th button').forEach(b => b.onclick = () => { theme = b.dataset.th; Store.put('nb.theme', theme); applyTheme(); s.querySelectorAll('#th button').forEach(x => x.classList.toggle('on', x === b)); });
     s.querySelector('#syncNow').onclick = () => Store.sync();
+    s.querySelector('#pwChg').onclick = pwSheet;
     const ln = s.querySelector('#lockNow'); if (ln) ln.onclick = async () => { await Store.lock(); closeSheet(); toast('잠갔습니다'); };
     const nb = s.querySelector('#notif'); if (nb) nb.onclick = async () => {
       nb.disabled = true;
@@ -121,6 +123,25 @@
       c.querySelector('#yes').onclick = async () => { if (Store.pushOn()) await Promise.race([Store.pushStop().catch(() => { }), new Promise(r => setTimeout(r, 4000))]); Store.logout(); closeSheet(); };
     };
   };
+  function pwSheet() {
+    const box = (id, name, ac) => '<div class="field"><label for="' + id + '">' + name + '</label><input class="in" id="' + id + '" type="password" autocomplete="' + ac + '" maxlength="72"></div>';
+    const s = openSheet('<h2>로그인 비밀번호 바꾸기</h2><p class="note">바꾸면 다른 폰과 PC는 로그아웃됩니다. 거기서는 새 비밀번호로 다시 로그인해 주세요. 기록은 그대로 있습니다.</p>' +
+      '<input type="email" autocomplete="username" value="' + esc(Store.conf.email) + '" hidden>' +
+      box('p0', '지금 비밀번호', 'current-password') + box('p1', '새 비밀번호 (8자 이상)', 'new-password') + box('p2', '새 비밀번호 한 번 더', 'new-password') +
+      '<div class="err" role="alert"></div><div class="foot"><button class="btn outline" id="no">취소</button><button class="btn primary" id="yes">바꾸기</button></div>');
+    const f = id => s.querySelector('#' + id), b = f('yes'); f('no').onclick = closeSheet;
+    b.onclick = async () => {
+      const a = f('p0').value, n = f('p1').value; err('');
+      if (!a) return err('지금 비밀번호를 적어 주세요', '#p0');
+      if (n.length < 8) return err('새 비밀번호는 8자 이상으로 적어 주세요', '#p1');
+      if (n !== f('p2').value) return err('새 비밀번호 두 칸이 서로 다릅니다', '#p2');
+      if (n === a) return err('지금 비밀번호와 다른 비밀번호를 적어 주세요', '#p1');
+      b.disabled = true; b.textContent = '바꾸는 중…';
+      try { await Store.changePw(a, n); if (b.isConnected) closeSheet(); toast('로그인 비밀번호를 바꿨습니다'); }
+      catch (e) { if (b.isConnected) { b.disabled = false; b.textContent = '바꾸기'; err(e.message || String(e)); } else toast('비밀번호를 바꾸지 못했습니다'); }
+    };
+    f('p2').onkeydown = e => { if (e.key === 'Enter') b.click(); };
+  }
   // 한 시간 단위로 고르되, PC 에서 정한 21:30 같은 시각도 그대로 보인다
   function hwTimes() {
     const a = ['']; for (let h = 7; h < 24; h++) a.push(String(h).padStart(2, '0') + ':00');

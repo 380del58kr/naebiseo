@@ -64,12 +64,12 @@ const Store = (() => {
 
   // ---- 온라인 ----
   class Fail extends Error { constructor(m, auth) { super(m); this.auth = auth; } }
-  async function api(path, body, token) {
+  async function api(path, body, token, method) {
     let res;
     try {
       const h = { apikey: S.conf.key, 'Content-Type': 'application/json', Accept: 'application/json' };
       if (token) h.Authorization = 'Bearer ' + token;
-      res = await fetch(S.conf.url + path, { method: body === undefined ? 'GET' : 'POST', headers: h, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
+      res = await fetch(S.conf.url + path, { method: method || (body === undefined ? 'GET' : 'POST'), headers: h, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' });
     } catch (e) { throw new Fail('인터넷에 연결하지 못했습니다', false); }
     const txt = await res.text(); let j = null; try { j = JSON.parse(txt); } catch (e) { }
     if (!res.ok) {
@@ -77,6 +77,8 @@ const Store = (() => {
       let say = '온라인 오류 ' + res.status + (m ? ': ' + m : '');
       if (path.startsWith('/auth/') && res.status === 404) say = '프로젝트 주소가 맞지 않습니다. Project URL(https://영문자.supabase.co)을 적어 주세요';
       else if (/Invalid login credentials/.test(m)) say = '이메일이나 비밀번호가 맞지 않습니다';
+      else if (/different from the old/i.test(m)) say = '지금 비밀번호와 다른 비밀번호를 적어 주세요';
+      else if (/weak|at least \d+ char/i.test(m)) say = '너무 쉬운 비밀번호입니다. 더 길게 적어 주세요';
       else if (/Email not confirmed/.test(m)) say = '이메일 인증이 아직 안 됐습니다';
       else if (/naebiseo_docs|save_doc/.test(m)) say = 'Supabase 에 자료 칸이 없습니다. supabase.sql 을 먼저 실행해 주세요';
       else if (res.status === 401 && /API key/i.test(m)) say = '공개 키가 맞지 않습니다';
@@ -105,6 +107,15 @@ const Store = (() => {
     catch (e) { S.conf = old; throw e; }
     if (old.email !== email || old.url !== S.conf.url) { S.meta = { rev: 0, base: '' }; put('nb.meta', S.meta); }
     put('nb.conf', S.conf);
+  }
+  // 로그인 비밀번호 바꾸기. 지금 비밀번호로 한 번 더 로그인해 본인인지 확인한 뒤 바꾼다. 다른 기기는 서버가 로그아웃시킨다
+  async function changePw(old, now) {
+    for (let i = 0; S.status.busy && i < 100; i++) await new Promise(r => setTimeout(r, 100));    // 맞추는 중에 로그인이 뒤바뀌지 않게
+    let j;
+    try { j = await api('/auth/v1/token?grant_type=password', { email: S.conf.email, password: old }); }
+    catch (e) { if (/이메일이나 비밀번호/.test(e.message)) e.message = '지금 비밀번호가 맞지 않습니다'; throw e; }
+    await api('/auth/v1/user', { password: now }, j.access_token, 'PUT');
+    take(j);
   }
   async function token() {
     if (!S.sess) throw new Fail('로그인이 필요합니다', true);
@@ -202,5 +213,5 @@ const Store = (() => {
     if (again) { again = false; syncTimer = setTimeout(sync, 400); }
   }
 
-  return Object.assign(S, { load, changed, saveNow, unlock, lock, locked, memoLocked, loggedIn, login, normUrl, logout, sync, fileText, mergeRemote, canPush, pushOn, pushStart, pushStop, pushKeep, get, put });
+  return Object.assign(S, { load, changed, saveNow, unlock, lock, locked, memoLocked, loggedIn, login, changePw, normUrl, logout, sync, fileText, mergeRemote, canPush, pushOn, pushStart, pushStop, pushKeep, get, put });
 })();
