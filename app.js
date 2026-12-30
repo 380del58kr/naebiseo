@@ -96,7 +96,8 @@
     const s = openSheet('<h2>설정</h2>' +
       '<div class="card"><div class="status">' + statusHtml() + '</div><div class="row"><div class="txt"><div class="t">' + esc(Store.conf.email) + '</div><div class="s">PC 내비서와 같은 기록</div></div><button class="btn outline" id="syncNow">지금 맞추기</button></div></div>' +
       (D().vault ? '<div class="card"><div class="row"><div class="txt"><div class="t">가계부 비밀번호</div><div class="s">' + (Store.locked() ? '잠겨 있습니다' : '열려 있습니다. 5분 동안 안 쓰면 잠깁니다') + '</div></div>' + (Store.locked() ? '' : '<button class="btn outline" id="lockNow">잠그기</button>') + '</div></div>' : '') +
-      '<div class="card"><div class="row"><div class="txt"><div class="t">일정 알림</div><div class="s">' + notifText() + '</div></div>' + (!Store.canPush() || Notification.permission === 'denied' ? '' : Store.pushOn() ? '<button class="btn outline" id="notifOff">끄기</button>' : '<button class="btn outline" id="notif">켜기</button>') + '</div>' + (Store.pushOn() ? '<div class="row"><div class="txt"><div class="s">1분 안에 이 폰으로 옵니다</div></div><button class="btn outline" id="notifTry">시험 알림</button></div>' : '') + '<div class="err" id="notifErr"></div></div>' +
+      '<div class="card"><div class="row"><div class="txt"><div class="t">일정 알림</div><div class="s">' + notifText() + '</div></div>' + (!Store.canPush() || Notification.permission === 'denied' ? '' : Store.pushOn() ? '<button class="btn outline" id="notifOff">끄기</button>' : '<button class="btn outline" id="notif">켜기</button>') + '</div>' + (Store.pushOn() ? '<div class="row"><div class="txt"><div class="s">1분 안에 이 폰으로 옵니다</div></div><button class="btn outline" id="notifTry">시험 알림</button></div>' +
+        '<div class="row"><div class="txt"><div class="t">안 한 숙제 알림</div><div class="s">일일 숙제가 남았을 때만</div></div><select class="in" id="hwAt" aria-label="안 한 숙제 알림 시각">' + hwTimes().map(h => '<option value="' + h + '"' + (h === D().settings.hwAlarm ? ' selected' : '') + '>' + (h ? NB.Clock12(h) : '끄기') + '</option>').join('') + '</select></div>' : '') + '<div class="err" id="notifErr"></div></div>' +
       '<div class="field"><label>화면 모드</label><div class="seg" id="th">' + [['auto', '기기와 같게'], ['light', '밝게'], ['dark', '어둡게']].map(([k, n]) => '<button data-th="' + k + '" class="' + (k === theme ? 'on' : '') + '">' + n + '</button>').join('') + '</div></div>' +
       '<p class="note">비밀번호를 걸고 바꾸는 것과 엑셀로 내보내기는 PC 내비서에서 해 주세요.</p>' +
       '<div class="foot"><button class="btn danger" id="logout">로그아웃</button><span style="flex:1"></span><button class="btn primary" id="close">닫기</button></div>');
@@ -111,6 +112,7 @@
         await Store.pushStart(true); closeSheet(); toast('알림을 켰습니다. 1분 안에 확인 알림이 옵니다');
       } catch (e) { nb.disabled = false; s.querySelector('#notifErr').textContent = '켜지 못했습니다. ' + (e.message || e); }
     };
+    const hw = s.querySelector('#hwAt'); if (hw) hw.onchange = () => { D().settings.hwAlarm = hw.value; Store.changed(); toast(hw.value ? '매일 ' + NB.Clock12(hw.value) + '에 안 한 숙제를 알려 드립니다' : '숙제 알림을 껐습니다'); };
     const nt = s.querySelector('#notifTry'); if (nt) nt.onclick = async () => { nt.disabled = true; try { await Store.pushStart(true); closeSheet(); toast('보냈습니다. 화면을 끄고 1분만 기다려 주세요'); } catch (e) { nt.disabled = false; s.querySelector('#notifErr').textContent = e.message || String(e); } };
     const no = s.querySelector('#notifOff'); if (no) no.onclick = async () => { no.disabled = true; try { await Store.pushStop(); } catch (e) { } closeSheet(); toast('이 폰의 알림을 껐습니다'); };
     s.querySelector('#logout').onclick = () => {
@@ -119,6 +121,11 @@
       c.querySelector('#yes').onclick = async () => { if (Store.pushOn()) await Promise.race([Store.pushStop().catch(() => { }), new Promise(r => setTimeout(r, 4000))]); Store.logout(); closeSheet(); };
     };
   };
+  // 한 시간 단위로 고르되, PC 에서 정한 21:30 같은 시각도 그대로 보인다
+  function hwTimes() {
+    const a = ['']; for (let h = 7; h < 24; h++) a.push(String(h).padStart(2, '0') + ':00');
+    const c = D().settings.hwAlarm; return a.includes(c) ? a : a.concat(c).sort();
+  }
   function notifText() {
     if (!Store.canPush()) return '홈 화면에 추가한 아이콘으로 열면 켤 수 있습니다';
     if (Store.pushOn()) return '켜져 있습니다. 앱을 닫아 두어도 옵니다';

@@ -187,3 +187,4 @@ input.in:focus, select.in:focus, textarea.in:focus { border-color: var(--accent)
 #pad { display: block; width: 100%; height: calc(100dvh - var(--tab-h) - var(--safe-b) - var(--safe-t) - 236px); min-height: 220px; border: 0; outline: none; resize: none; background: transparent; padding: 16px; font-size: 17px; line-height: 1.6; }
 .padfoot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -6px 4px 0; font-size: 13px; color: var(--sub); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+#hwAt { width: auto; min-width: 128px; flex: none; margin: 0; }
