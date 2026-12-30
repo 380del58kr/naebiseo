@@ -96,7 +96,7 @@
     const s = openSheet('<h2>설정</h2>' +
       '<div class="card"><div class="status">' + statusHtml() + '</div><div class="row"><div class="txt"><div class="t">' + esc(Store.conf.email) + '</div><div class="s">PC 내비서와 같은 기록</div></div><button class="btn outline" id="syncNow">지금 맞추기</button></div></div>' +
       (D().vault ? '<div class="card"><div class="row"><div class="txt"><div class="t">가계부 비밀번호</div><div class="s">' + (Store.locked() ? '잠겨 있습니다' : '열려 있습니다. 5분 동안 안 쓰면 잠깁니다') + '</div></div>' + (Store.locked() ? '' : '<button class="btn outline" id="lockNow">잠그기</button>') + '</div></div>' : '') +
-      '<div class="card"><div class="row"><div class="txt"><div class="t">일정 알림</div><div class="s">' + notifText() + '</div></div>' + (('Notification' in window) && Notification.permission === 'default' ? '<button class="btn outline" id="notif">켜기</button>' : '') + '</div></div>' +
+      '<div class="card"><div class="row"><div class="txt"><div class="t">일정 알림</div><div class="s">' + notifText() + '</div></div>' + (!Store.canPush() || Notification.permission === 'denied' ? '' : Store.pushOn() ? '<button class="btn outline" id="notifOff">끄기</button>' : '<button class="btn outline" id="notif">켜기</button>') + '</div>' + (Store.pushOn() ? '<div class="row"><div class="txt"><div class="s">1분 안에 이 폰으로 옵니다</div></div><button class="btn outline" id="notifTry">시험 알림</button></div>' : '') + '<div class="err" id="notifErr"></div></div>' +
       '<div class="field"><label>화면 모드</label><div class="seg" id="th">' + [['auto', '기기와 같게'], ['light', '밝게'], ['dark', '어둡게']].map(([k, n]) => '<button data-th="' + k + '" class="' + (k === theme ? 'on' : '') + '">' + n + '</button>').join('') + '</div></div>' +
       '<p class="note">비밀번호를 걸고 바꾸는 것과 엑셀로 내보내기는 PC 내비서에서 해 주세요.</p>' +
       '<div class="foot"><button class="btn danger" id="logout">로그아웃</button><span style="flex:1"></span><button class="btn primary" id="close">닫기</button></div>');
@@ -104,18 +104,26 @@
     s.querySelectorAll('#th button').forEach(b => b.onclick = () => { theme = b.dataset.th; Store.put('nb.theme', theme); applyTheme(); s.querySelectorAll('#th button').forEach(x => x.classList.toggle('on', x === b)); });
     s.querySelector('#syncNow').onclick = () => Store.sync();
     const ln = s.querySelector('#lockNow'); if (ln) ln.onclick = async () => { await Store.lock(); closeSheet(); toast('잠갔습니다'); };
-    const nb = s.querySelector('#notif'); if (nb) nb.onclick = async () => { try { await Notification.requestPermission(); } catch (e) { } closeSheet(); };
+    const nb = s.querySelector('#notif'); if (nb) nb.onclick = async () => {
+      nb.disabled = true;
+      try {
+        if (await Notification.requestPermission() !== 'granted') { closeSheet(); toast('알림이 허용되지 않았습니다'); return; }
+        await Store.pushStart(true); closeSheet(); toast('알림을 켰습니다. 1분 안에 확인 알림이 옵니다');
+      } catch (e) { nb.disabled = false; s.querySelector('#notifErr').textContent = '켜지 못했습니다. ' + (e.message || e); }
+    };
+    const nt = s.querySelector('#notifTry'); if (nt) nt.onclick = async () => { nt.disabled = true; try { await Store.pushStart(true); closeSheet(); toast('보냈습니다. 화면을 끄고 1분만 기다려 주세요'); } catch (e) { nt.disabled = false; s.querySelector('#notifErr').textContent = e.message || String(e); } };
+    const no = s.querySelector('#notifOff'); if (no) no.onclick = async () => { no.disabled = true; try { await Store.pushStop(); } catch (e) { } closeSheet(); toast('이 폰의 알림을 껐습니다'); };
     s.querySelector('#logout').onclick = () => {
       const c = openSheet('<h2>로그아웃할까요?</h2><p class="note">이 폰에 담긴 기록을 지웁니다. 온라인과 PC 기록은 그대로 있어서 다시 로그인하면 돌아옵니다. 아직 못 올린 변경이 있으면 사라질 수 있습니다.</p><div class="foot"><button class="btn outline" id="no">취소</button><button class="btn primary" id="yes" style="background:var(--red)">로그아웃</button></div>');
       c.querySelector('#no').onclick = closeSheet;
-      c.querySelector('#yes').onclick = () => { Store.logout(); closeSheet(); };
+      c.querySelector('#yes').onclick = async () => { if (Store.pushOn()) await Promise.race([Store.pushStop().catch(() => { }), new Promise(r => setTimeout(r, 4000))]); Store.logout(); closeSheet(); };
     };
   };
   function notifText() {
-    if (!('Notification' in window)) return '홈 화면에 추가한 뒤 열면 켤 수 있습니다. 앱이 열려 있을 때 알려 드립니다';
-    if (Notification.permission === 'granted') return '켜져 있습니다. 앱이 열려 있을 때 알려 드립니다';
+    if (!Store.canPush()) return '홈 화면에 추가한 아이콘으로 열면 켤 수 있습니다';
+    if (Store.pushOn()) return '켜져 있습니다. 앱을 닫아 두어도 옵니다';
     if (Notification.permission === 'denied') return '꺼져 있습니다. 아이폰 설정 > 알림에서 켜 주세요';
-    return '앱이 열려 있을 때 알려 드립니다';
+    return '앱을 닫아 두어도 알려 드립니다';
   }
 
   // ---- 로그인 ----
@@ -675,7 +683,7 @@
   async function ring(title, sub) {
     toast('🔔 ' + title + ' · ' + sub);
     try {
-      if ('Notification' in window && Notification.permission === 'granted') {
+      if (!Store.pushOn() && 'Notification' in window && Notification.permission === 'granted') {      // 폰 알림을 켰으면 서버가 보내므로 두 번 띄우지 않는다
         const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
         if (reg) reg.showNotification(title, { body: sub, icon: 'icon-192.png', tag: title }); else new Notification(title, { body: sub });
       }
@@ -705,7 +713,7 @@
   // ---- 시작 ----
   Store.load();
   render();
-  if (Store.loggedIn()) Store.sync();
+  if (Store.loggedIn()) { Store.sync(); Store.pushKeep(); }
   setInterval(tick, 15000);
   setInterval(() => { if (!document.hidden) Store.sync(); }, 10000);      // 켜 둔 동안 10초마다 다른 기기에서 바꾼 것 받기
   setTimeout(tick, 1000);

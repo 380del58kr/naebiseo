@@ -85,6 +85,7 @@ input.in:focus, select.in:focus, textarea.in:focus { border-color: var(--accent)
 .chips button { height: 38px; padding: 0 14px; border-radius: 19px; border: 1px solid var(--line); background: var(--surface); font-size: 15px; }
 .chips button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .err { color: var(--red); font-size: 14px; min-height: 20px; margin: 4px 2px 8px; }
+#notifErr { margin: 0; padding: 0 16px 14px; } #notifErr:empty { display: none; }
 .note { color: var(--sub); font-size: 14px; margin: 0 2px 14px; }
 
 /* 시트 */

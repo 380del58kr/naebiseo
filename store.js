@@ -114,7 +114,7 @@ const Store = (() => {
   // 이 폰의 기록을 모두 지우고 로그아웃 (온라인 기록은 그대로)
   function logout() {
     key = null; lastPlain = null; S.sess = null; S.meta = { rev: 0, base: '' }; S.data = NB.Data();
-    for (const k of ['nb.sess', 'nb.meta', 'nb.local', 'nb.at', 'nb.fired']) LS.removeItem(k);
+    for (const k of ['nb.push', 'nb.pushAt', 'nb.sess', 'nb.meta', 'nb.local', 'nb.at', 'nb.fired']) LS.removeItem(k);
   }
 
   // 받은 내용(text)을 지난번 맞춘 내용(baseText)을 기준으로 합친다 (PC 의 MergeIn 과 같은 규칙)
@@ -144,6 +144,30 @@ const Store = (() => {
     n.book.txs = rows(o.book.txs, n.book.txs); n.book.fixeds = rows(o.book.fixeds, n.book.fixeds); n.book = Object.assign(o.book, n.book);
     return n;
   }
+
+  // ---- 폰 알림: 앱이 닫혀 있어도 서버가 보낸다. 켜고 끄는 것은 이 기기에만 적는다 ----
+  const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const pushOn = () => canPush() && Notification.permission === 'granted' && !!get('nb.push', false);
+  const un64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  async function pushStart(hello) {
+    const tk = await token(), pub = await api('/rest/v1/rpc/push_key', {}, tk);
+    if (!pub) throw new Fail('알림 준비가 아직 안 됐습니다. 1분 뒤 다시 눌러 주세요', false);
+    const reg = await navigator.serviceWorker.ready, k = un64(pub);
+    let s = await reg.pushManager.getSubscription();
+    if (s) { const o = s.options && s.options.applicationServerKey; if (o && String(new Uint8Array(o)) !== String(k)) { await s.unsubscribe(); s = null; } }
+    if (!s) s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: k });
+    const j = s.toJSON();
+    await api('/rest/v1/rpc/push_on', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_hello: !!hello }, tk);
+    put('nb.push', true); put('nb.pushAt', NB.D(new Date()));
+  }
+  async function pushStop() {
+    put('nb.push', false);
+    const reg = await navigator.serviceWorker.getRegistration(), s = reg && await reg.pushManager.getSubscription(); if (!s) return;
+    const end = s.endpoint; await s.unsubscribe();       // 이 기기에서 먼저 끊는다. 인터넷이 없어도 알림은 멈춘다
+    await api('/rest/v1/rpc/push_off', { p_endpoint: end }, await token());
+  }
+  // 하루 한 번 주소를 다시 알려 준다 (아이폰이 주소를 바꾸는 때가 있다)
+  const pushKeep = () => { if (pushOn() && loggedIn() && get('nb.pushAt', '') !== NB.D(new Date())) pushStart(false).catch(() => { }); };
 
   function status(p) { Object.assign(S.status, p); S.onStatus(S.status); }
   async function sync() {
@@ -178,5 +202,5 @@ const Store = (() => {
     if (again) { again = false; syncTimer = setTimeout(sync, 400); }
   }
 
-  return Object.assign(S, { load, changed, saveNow, unlock, lock, locked, memoLocked, loggedIn, login, normUrl, logout, sync, fileText, mergeRemote, get, put });
+  return Object.assign(S, { load, changed, saveNow, unlock, lock, locked, memoLocked, loggedIn, login, normUrl, logout, sync, fileText, mergeRemote, canPush, pushOn, pushStart, pushStop, pushKeep, get, put });
 })();
