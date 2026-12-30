@@ -26,6 +26,8 @@
   let calMonth = NB.dayOf(now()); calMonth.setDate(1);
   let calSel = NB.dayOf(now());
   let ledMonth = new Date(now().getFullYear(), now().getMonth(), 1);
+  let ledPay = Store.get('nb.ledPay', false), payM = null;      // 월급날 기준으로 보기. payM 이 없으면 지금 기간
+  const payMonth = () => payM || NB.PayMonth(D().book, now()), setPay = v => { ledPay = v; payM = null; Store.put('nb.ledPay', v); };
   let ledYear = false, showDone = false, sorting = false, dirty = false;
   const draft = { text: '', force: null };                       // 적다 만 빠른 입력
   // 회사·집 메모장. PC 바탕화면 메모장과 같은 메모다. 고른 탭은 이 폰에만 기억한다
@@ -466,8 +468,9 @@
   function pLedger() {
     if (Store.locked()) return lockPage('가계부');
     const b = D().book, n = now(), ym = NB.Ym(ledMonth), txs = NB.In(b, ym), out = NB.Total(txs, false), inc = NB.Total(txs, true), cur = ym === NB.Ym(n);
-    let s = '<div class="seg" style="margin-bottom:12px"><button id="byMonth" class="' + (ledYear ? '' : 'on') + '">월별</button><button id="byYear" class="' + (ledYear ? 'on' : '') + '">연간</button></div>';
+    let s = '<div class="seg" style="margin-bottom:12px"><button id="byPay" class="' + (!ledYear && ledPay ? 'on' : '') + '">월급날 기준</button><button id="byMonth" class="' + (ledYear || ledPay ? '' : 'on') + '">월별</button><button id="byYear" class="' + (ledYear ? 'on' : '') + '">연간</button></div>';
     if (ledYear) return s + yearView(b);
+    if (ledPay) return s + payView(b);
     s += '<div class="month"><button class="icon" id="prevL" aria-label="지난달">‹</button><b>' + ledMonth.getFullYear() + '년 ' + (ledMonth.getMonth() + 1) + '월</b><button class="icon" id="nextL" aria-label="다음 달">›</button></div>';
     s += '<div class="card sum"><div class="s" style="color:var(--sub);font-size:14px">쓴 돈</div><div class="big">' + NB.Won(out) + '</div>';
     if (b.budget > 0) {
@@ -486,16 +489,36 @@
     }
     s += fixedView(b, n, ym, cur) + '<div class="sec">기록 ' + txs.length + '건</div>';
     if (!txs.length) s += '<div class="card"><div class="empty">이 달 기록이 없습니다</div></div>';
-    const days = [...new Set(txs.map(t => t.date))].sort().reverse();
+    return s + txDays(txs) + '<button class="fab" id="addTx">+ 기록</button>';
+  }
+  function txDays(txs) {
+    let s = ''; const days = [...new Set(txs.map(t => t.date))].sort().reverse();
     for (const d of days) {
       const dd = NB.TryDate(d), list = txs.filter(t => t.date === d);
       s += '<div class="sec" style="margin-top:14px">' + (dd ? (dd.getMonth() + 1) + '월 ' + dd.getDate() + '일 ' + NB.Kday(dd) : esc(d)) + '<span class="more" style="color:var(--sub)">' + NB.Won(NB.Total(list, false)) + '</span></div><div class="card">';
       s += list.map(t => '<div class="row" data-tx="' + esc(t.id) + '"><div class="txt"><div class="t">' + esc(t.memo || t.cat || (t.income ? '수입' : '지출')) + '</div><div class="s">' + esc(t.cat) + (t.fixedId ? ' · 고정' : '') + '</div></div><span class="r money' + (t.income ? ' in' : '') + '">' + (t.income ? '+' : '') + NB.Won(t.amount) + '</span></div>').join('') + '</div>';
     }
+    return s;
+  }
+  // 월급날부터 다음 월급 전날까지. 아직 안 나간 고정비도 미리 넣어 보여 준다
+  function payView(b) {
+    const { from, to } = NB.PaySpan(b, payMonth()), txs = NB.Between(b, from, to), plan = NB.Planned(b, from, to), gone = NB.Total(txs, false), will = NB.Total(plan, false), inc = NB.Total(txs, true) + NB.Total(plan, true), left = inc - gone - will;
+    const md2 = d => (d.getMonth() + 1) + '월 ' + d.getDate() + '일', line = (a, v, c = '') => '<div class="line"><span>' + a + '</span><span class="money' + c + '">' + v + '</span></div>';
+    let s = '<div class="month"><button class="icon" id="prevP" aria-label="이전 기간">‹</button><b>' + md2(from) + ' ~ ' + md2(to) + '</b><button class="icon" id="nextP" aria-label="다음 기간">›</button></div>';
+    s += '<div class="card sum"><div class="s" style="color:var(--sub);font-size:14px">나가는 돈</div><div class="big">' + NB.Won(gone + will) + '</div>' + line('이미 나간 돈', NB.Won(gone)) + line('나갈 예정인 고정비', NB.Won(will)) + line('들어온 돈', NB.Won(inc), ' in');
+    if (inc > 0) s += line(left < 0 ? '모자라는 돈' : '남는 돈', '<b' + (left < 0 ? ' style="color:var(--red)"' : '') + '>' + NB.Won(Math.abs(left)) + '</b>');
+    s += '</div><button class="btn outline wide" id="payday">월급날 매달 ' + NB.PayDay(b) + '일, 바꾸기</button>';
+    if (plan.length) s += '<div class="sec">나갈 예정 ' + plan.length + '건<span class="more" style="color:var(--sub)">' + NB.Won(will) + '</span></div><div class="card">' + plan.map(t => { const d = NB.TryDate(t.date); return '<div class="row" data-fixed="' + esc(t.id) + '"><div class="txt"><div class="t">' + esc(t.memo) + '</div><div class="s">' + md2(d) + ' ' + NB.Kday(d) + ' · ' + esc(t.cat) + '</div></div><span class="r money' + (t.income ? ' in' : '') + '">' + (t.income ? '+' : '') + NB.Won(t.amount) + '</span></div>'; }).join('') + '</div>';
+    s += '<div class="sec">기록 ' + txs.length + '건</div>' + (txs.length ? txDays(txs) : '<div class="card"><div class="empty">이 기간에는 기록이 없습니다</div></div>');
     return s + '<button class="fab" id="addTx">+ 기록</button>';
   }
+  function paydaySheet() {
+    const s = openSheet('<h2>월급날</h2><div class="field"><label>매달 며칠</label><input class="in" id="pd" type="number" inputmode="numeric" min="1" max="31" value="' + NB.PayDay(D().book) + '"></div><p class="note">월급날부터 다음 월급 전날까지를 한 기간으로 봅니다. 31일로 정하면 짧은 달은 말일로 봅니다.</p><div class="err"></div><div class="foot"><button class="btn outline" id="no">취소</button><button class="btn primary" id="ok">저장</button></div>');
+    s.querySelector('#no').onclick = closeSheet;
+    s.querySelector('#ok').onclick = () => { if (Store.locked()) return err(LOCKED); const d = +val('#pd'); if (!(Number.isInteger(d) && d >= 1 && d <= 31)) return err('1에서 31 사이 숫자로 적어 주세요', '#pd'); D().book.payday = d; payM = null; closeSheet(); changed(); toast('월급날을 ' + d + '일로 정했습니다'); };
+  }
   function txSheet(t) {
-    const b = D().book, isNew = !t; t = t || NB.Tx({ date: NB.D(NB.Ym(ledMonth) === NB.Ym(now()) ? now() : ledMonth) });
+    const b = D().book, isNew = !t; t = t || NB.Tx({ date: ledPay && !ledYear ? (payM ? NB.D(NB.PaySpan(b, payM).from) : NB.D(now())) : NB.D(NB.Ym(ledMonth) === NB.Ym(now()) ? now() : ledMonth) });
     let income = t.income, cat = t.cat;
     const chips = () => (income ? b.inCats : b.outCats).map(c => '<button data-cat="' + esc(c) + '" class="' + (c === cat ? 'on' : '') + '">' + esc(c) + '</button>').join('');
     const s = openSheet('<h2>' + (isNew ? '새 기록' : t.fixedId ? '고정비 기록' : '기록') + '</h2><div class="field"><div class="seg" id="io"><button data-i="0" class="' + (income ? '' : 'on') + '">지출</button><button data-i="1" class="' + (income ? 'on' : '') + '">수입</button></div></div>' +
@@ -672,9 +695,9 @@
     if (ds.sev) { const [id, d] = ds.sev.split('|'), e = shEvents().find(x => x.id === id); if (e) sharedSheet(e, NB.TryDate(d)); return; }
     if (ds.dd) { const [w, id, d] = ds.dd.split('|'), e = (w === 'sh' ? shEvents() : D().events).find(x => x.id === id); if (e) (w === 'sh' ? sharedSheet : eventSheet)(e, NB.TryDate(d)); return; }
     if (ds.etodo) { const t = D().todos.find(x => x.id === ds.etodo); if (t) todoSheet(t); return; }
-    if (ds.money) { const d = NB.TryDate(ds.money); ledMonth = new Date(d.getFullYear(), d.getMonth(), 1); ledYear = false; return go('ledger'); }
+    if (ds.money) { const d = NB.TryDate(ds.money); ledMonth = new Date(d.getFullYear(), d.getMonth(), 1); ledYear = ledPay = false; return go('ledger'); }
     if (ds.fixed) { const f = D().book.fixeds.find(x => x.id === ds.fixed); if (f) fixedSheet(f); return; }
-    if (ds.month) { ledMonth = new Date(ledMonth.getFullYear(), +ds.month, 1); ledYear = false; window.scrollTo(0, 0); return render(); }
+    if (ds.month) { ledMonth = new Date(ledMonth.getFullYear(), +ds.month, 1); ledYear = false; setPay(false); window.scrollTo(0, 0); return render(); }
     if (ds.mtab) { flushPad(); memoTab = ds.mtab; Store.put('nb.memoTab', memoTab); return render(); }
     if (ds.edit) {
       const it = NB.TodayItems(D(), now()).find(i => i.key === ds.edit); if (!it) return;
@@ -696,7 +719,10 @@
       case 'newT': return todoSheet(null);
       case 'sort': sorting = !sorting; return render();
       case 'showDone': showDone = !showDone; return render();
-      case 'byMonth': ledYear = false; return render();
+      case 'byMonth': ledYear = false; setPay(false); return render();
+      case 'byPay': ledYear = false; setPay(true); return render();
+      case 'prevP': case 'nextP': { const m = payMonth(), x = new Date(m.getFullYear(), m.getMonth() + (el.id === 'nextP' ? 1 : -1), 1); payM = NB.Ym(x) === NB.Ym(NB.PayMonth(D().book, now())) ? null : x; return render(); }
+      case 'payday': return paydaySheet();
       case 'byYear': ledYear = true; window.scrollTo(0, 0); return render();
       case 'prevY': case 'nextY': ledMonth = new Date(ledMonth.getFullYear() + (el.id === 'nextY' ? 1 : -1), ledMonth.getMonth(), 1); return render();
       case 'addFixed': return fixedSheet(null);

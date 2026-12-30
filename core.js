@@ -50,7 +50,7 @@ const NB = (() => {
   function Book(o) {
     o = o || {}; const cb = {};
     if (o.catBudget && typeof o.catBudget === 'object') for (const k of Object.keys(o.catBudget)) cb[k] = num(o.catBudget[k], 0);
-    return { txs: list(o.txs, Tx), fixeds: list(o.fixeds, Fixed), outCats: Array.isArray(o.outCats) ? strs(o.outCats) : OUT_CATS.slice(), inCats: Array.isArray(o.inCats) ? strs(o.inCats) : IN_CATS.slice(), budget: num(o.budget, 0), catBudget: cb };
+    return { txs: list(o.txs, Tx), fixeds: list(o.fixeds, Fixed), outCats: Array.isArray(o.outCats) ? strs(o.outCats) : OUT_CATS.slice(), inCats: Array.isArray(o.inCats) ? strs(o.inCats) : IN_CATS.slice(), budget: num(o.budget, 0), catBudget: cb, payday: num(o.payday, 0) };
   }
   const Memo = (o = {}) => ({ id: str(o.id), text: str(o.text), updated: str(o.updated), pinned: bool(o.pinned, false) });
   const Vault = o => (o && typeof o === 'object' ? { iter: num(o.iter, 200000), salt: str(o.salt), wrap: str(o.wrap), rsalt: str(o.rsalt), rwrap: str(o.rwrap), body: str(o.body), memo: bool(o.memo, false) } : null);
@@ -64,7 +64,7 @@ const NB = (() => {
     return Data(o);
   }
   // dday·share 는 켰을 때만 적는다. 이 칸을 모르는 옛 버전과 서로 되풀이해 올리지 않게 (PC FileText 와 같다)
-  const J = o => JSON.stringify(o === undefined ? null : o).replace(/,"(?:dday|share)":false/g, '');
+  const J = o => JSON.stringify(o === undefined ? null : o).replace(/,"(?:dday|share)":false|,"payday":0(?=[,}])/g, '');
   const clone = o => JSON.parse(JSON.stringify(o));
 
   // ---- 숙제 초기화 ----
@@ -232,6 +232,28 @@ const NB = (() => {
   const FixedLeft = (b, now) => { const ym = Ym(now); return b.fixeds.filter(f => !f.income && f.last < ym).reduce((s, f) => s + f.amount, 0); };
   const In = (b, prefix) => b.txs.filter(t => t.date.startsWith(prefix));
   const Total = (txs, income) => txs.filter(t => t.income === income).reduce((s, t) => s + t.amount, 0);
+  // ---- 월급날 기준: 월급날부터 다음 월급 전날까지 (PC Ledger.cs 와 같다) ----
+  // 정해 두지 않았으면 고정 수입이나 마지막 월급 기록의 날짜
+  function PayDay(b) {
+    if (b.payday >= 1 && b.payday <= 31) return b.payday;
+    const f = b.fixeds.find(x => x.income && x.cat === '월급'); if (f) return f.day;
+    let d = ''; for (const t of b.txs) if (t.income && t.cat === '월급' && t.date > d) d = t.date;
+    return +d.slice(8, 10) || 25;
+  }
+  const payAt = (b, m) => Due({ day: PayDay(b) }, m.getFullYear(), m.getMonth()), addMon = (m, n) => new Date(m.getFullYear(), m.getMonth() + n, 1);
+  const PayMonth = (b, now) => { const m = new Date(now.getFullYear(), now.getMonth(), 1); return dayOf(now) >= payAt(b, m) ? m : addMon(m, -1); };
+  const PaySpan = (b, m) => ({ from: payAt(b, m), to: addDays(payAt(b, addMon(m, 1)), -1) });
+  const Between = (b, from, to) => { const a = D(from), z = D(to); return b.txs.filter(t => t.date >= a && t.date <= z); };
+  // 그 기간에 아직 기록되지 않은 고정비
+  function Planned(b, from, to) {
+    const r = [];
+    for (let m = new Date(from.getFullYear(), from.getMonth(), 1); m <= to; m = addMon(m, 1))
+      for (const f of b.fixeds) {
+        const d = Due(f, m.getFullYear(), m.getMonth()), ym = Ym(m);
+        if (d >= from && d <= to && f.last < ym && b.txs.every(t => t.id !== 'f' + f.id + ym.replace('-', ''))) r.push({ id: f.id, date: D(d), income: f.income, amount: f.amount, cat: f.cat, memo: f.title });
+      }
+    return r.sort((x, y) => ord(x.date, y.date));
+  }
   function ByCat(txs, income) {
     const m = new Map();
     for (const t of txs) if (t.income === income) m.set(t.cat, (m.get(t.cat) || 0) + t.amount);
@@ -321,7 +343,7 @@ const NB = (() => {
     return r;
   }
   function Books(b, m, t) {
-    return { txs: Rows(b.txs, m.txs, t.txs), fixeds: Rows(b.fixeds, m.fixeds, t.fixeds), outCats: Pick(b.outCats, m.outCats, t.outCats), inCats: Pick(b.inCats, m.inCats, t.inCats), budget: Pick(b.budget, m.budget, t.budget), catBudget: Pick(b.catBudget, m.catBudget, t.catBudget) };
+    return { txs: Rows(b.txs, m.txs, t.txs), fixeds: Rows(b.fixeds, m.fixeds, t.fixeds), outCats: Pick(b.outCats, m.outCats, t.outCats), inCats: Pick(b.inCats, m.inCats, t.inCats), budget: Pick(b.budget, m.budget, t.budget), catBudget: Pick(b.catBudget, m.catBudget, t.catBudget), payday: Pick(b.payday, m.payday, t.payday) };
   }
   function Merge(b, m, t) {
     const fired = m.fired.slice(); for (const k of t.fired) if (!fired.includes(k)) fired.push(k);
@@ -336,7 +358,7 @@ const NB = (() => {
     pad, D, Stamp, Ym, NewId, dayOf, addDays, daysIn, TryDate, Mins, at, Clock12, Left, Kday,
     Todo, Ev, HwTask, Game, Tx, Fixed, Book, Memo, Vault, Data, Parse, J, clone,
     PeriodStart, NextReset, Count, HwDone, Bump, Occurs, On, Ddays, DdayText, TodayItems, Move, DueAlarms, Holiday,
-    Won, ParseMoney, RunFixed, FixedLeft, In, Total, ByCat, PrevSpent,
+    Won, ParseMoney, RunFixed, FixedLeft, In, Total, ByCat, PrevSpent, PayDay, PayMonth, PaySpan, Between, Planned,
     Lines, MemoTitle, FindMemos, Snippet, TodoLines,
     Seal, Open, ByPw, ByCode, SecretText, OpenBody, te, td, b64, unb64, Merge
   };
