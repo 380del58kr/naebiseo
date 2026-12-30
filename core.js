@@ -254,6 +254,13 @@ const NB = (() => {
       }
     return r.sort((x, y) => ord(x.date, y.date));
   }
+  // 오늘까지 쓴 돈과 앞으로 나갈 돈. 날짜가 아직 안 된 기록도 나갈 예정으로 센다
+  function PayState(b, from, to, now) {
+    const z = D(now), all = Between(b, from, to), done = all.filter(t => t.date <= z), plan = Planned(b, from, to).concat(all.filter(t => t.date > z)).sort((x, y) => ord(x.date, y.date));
+    const gone = Total(done, false), will = Total(plan, false), inNow = Total(done, true), inLater = Total(plan, true), have = inNow - gone, cur = z >= D(from) && z <= D(to);
+    let days = 0; if (cur) while (D(addDays(dayOf(now), days)) <= D(to)) days++;
+    return { done, plan, gone, will, inc: inNow + inLater, have, left: have + inLater - will, cur, days };
+  }
   function ByCat(txs, income) {
     const m = new Map();
     for (const t of txs) if (t.income === income) m.set(t.cat, (m.get(t.cat) || 0) + t.amount);
@@ -358,7 +365,7 @@ const NB = (() => {
     pad, D, Stamp, Ym, NewId, dayOf, addDays, daysIn, TryDate, Mins, at, Clock12, Left, Kday,
     Todo, Ev, HwTask, Game, Tx, Fixed, Book, Memo, Vault, Data, Parse, J, clone,
     PeriodStart, NextReset, Count, HwDone, Bump, Occurs, On, Ddays, DdayText, TodayItems, Move, DueAlarms, Holiday,
-    Won, ParseMoney, RunFixed, FixedLeft, In, Total, ByCat, PrevSpent, PayDay, PayMonth, PaySpan, Between, Planned,
+    Won, ParseMoney, RunFixed, FixedLeft, In, Total, ByCat, PrevSpent, PayDay, PayMonth, PaySpan, Between, Planned, PayState,
     Lines, MemoTitle, FindMemos, Snippet, TodoLines,
     Seal, Open, ByPw, ByCode, SecretText, OpenBody, te, td, b64, unb64, Merge
   };

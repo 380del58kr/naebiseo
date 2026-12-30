@@ -502,13 +502,15 @@
   }
   // 월급날부터 다음 월급 전날까지. 아직 안 나간 고정비도 미리 넣어 보여 준다
   function payView(b) {
-    const { from, to } = NB.PaySpan(b, payMonth()), txs = NB.Between(b, from, to), plan = NB.Planned(b, from, to), gone = NB.Total(txs, false), will = NB.Total(plan, false), inc = NB.Total(txs, true) + NB.Total(plan, true), left = inc - gone - will;
-    const md2 = d => (d.getMonth() + 1) + '월 ' + d.getDate() + '일', line = (a, v, c = '') => '<div class="line"><span>' + a + '</span><span class="money' + c + '">' + v + '</span></div>';
+    const { from, to } = NB.PaySpan(b, payMonth()), { done: txs, plan, gone, will, inc, have, left, cur, days } = NB.PayState(b, from, to, now());
+    const md2 = d => (d.getMonth() + 1) + '월 ' + d.getDate() + '일', line = (a, v, c = '') => '<div class="line"><span>' + a + '</span><span class="money' + c + '">' + v + '</span></div>', pc = v => Math.max(0, Math.min(100, v / inc * 100));
     let s = '<div class="month"><button class="icon" id="prevP" aria-label="이전 기간">‹</button><b>' + md2(from) + ' ~ ' + md2(to) + '</b><button class="icon" id="nextP" aria-label="다음 기간">›</button></div>';
-    s += '<div class="card sum"><div class="s" style="color:var(--sub);font-size:14px">나가는 돈</div><div class="big">' + NB.Won(gone + will) + '</div>' + line('이미 나간 돈', NB.Won(gone)) + line('나갈 예정인 고정비', NB.Won(will)) + line('들어온 돈', NB.Won(inc), ' in');
-    if (inc > 0) s += line(left < 0 ? '모자라는 돈' : '남는 돈', '<b' + (left < 0 ? ' style="color:var(--red)"' : '') + '>' + NB.Won(Math.abs(left)) + '</b>');
+    s += '<div class="card sum"><div class="s" style="color:var(--sub);font-size:14px">' + (inc <= 0 ? '나가는 돈' : cur ? '지금 남은 돈' : '남은 돈') + '</div><div class="big">' + NB.Won(inc > 0 ? have : gone + will) + '</div>';
+    if (inc > 0) s += '<div class="meter pay" role="img" aria-label="들어온 돈의 ' + Math.round(gone / inc * 100) + '%를 썼고 ' + Math.round(will / inc * 100) + '%가 나갈 예정"><i style="width:' + pc(gone).toFixed(1) + '%"></i><i class="' + (left < 0 ? 'over' : 'plan') + '" style="width:' + Math.min(pc(will), 100 - pc(gone)).toFixed(1) + '%"></i></div>' + line('들어온 돈', NB.Won(inc), ' in');
+    s += line('<i class="pkey"></i>지금까지 쓴 돈' + (inc > 0 ? ' ' + Math.round(gone / inc * 100) + '%' : ''), NB.Won(gone)) + line('<i class="pkey plan"></i>나갈 예정', NB.Won(will));
+    if (inc > 0) s += '<div class="verdict' + (left < 0 ? ' bad' : '') + '"><b>' + (left < 0 ? NB.Won(-left) + ' 모자랍니다' : (will > 0 ? '다 내고 ' : '') + NB.Won(left) + ' 남습니다') + '</b>' + (cur && left > 0 ? '<span>' + md2(to) + '까지 하루 ' + NB.Won(Math.floor(left / days)) + '씩 쓸 수 있습니다</span>' : '') + '</div>';
     s += '</div><button class="btn outline wide" id="payday">월급날 매달 ' + NB.PayDay(b) + '일, 바꾸기</button>';
-    if (plan.length) s += '<div class="sec">나갈 예정 ' + plan.length + '건<span class="more" style="color:var(--sub)">' + NB.Won(will) + '</span></div><div class="card">' + plan.map(t => { const d = NB.TryDate(t.date); return '<div class="row" data-fixed="' + esc(t.id) + '"><div class="txt"><div class="t">' + esc(t.memo) + '</div><div class="s">' + md2(d) + ' ' + NB.Kday(d) + ' · ' + esc(t.cat) + '</div></div><span class="r money' + (t.income ? ' in' : '') + '">' + (t.income ? '+' : '') + NB.Won(t.amount) + '</span></div>'; }).join('') + '</div>';
+    if (plan.length) s += '<div class="sec">나갈 예정 ' + plan.length + '건<span class="more" style="color:var(--sub)">' + NB.Won(will) + '</span></div><div class="card">' + plan.map(t => { const d = NB.TryDate(t.date); return '<div class="row" data-' + (b.txs.includes(t) ? 'tx' : 'fixed') + '="' + esc(t.id) + '"><div class="txt"><div class="t">' + esc(t.memo || t.cat) + '</div><div class="s">' + md2(d) + ' ' + NB.Kday(d) + ' · ' + esc(t.cat) + '</div></div><span class="r money' + (t.income ? ' in' : '') + '">' + (t.income ? '+' : '') + NB.Won(t.amount) + '</span></div>'; }).join('') + '</div>';
     s += '<div class="sec">기록 ' + txs.length + '건</div>' + (txs.length ? txDays(txs) : '<div class="card"><div class="empty">이 기간에는 기록이 없습니다</div></div>');
     return s + '<button class="fab" id="addTx">+ 기록</button>';
   }
