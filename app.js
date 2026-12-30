@@ -98,7 +98,7 @@
       '<div class="row"><div class="txt"><div class="t">로그인 비밀번호</div><div class="s">폰과 PC에서 같이 씁니다</div></div><button class="btn outline" id="pwChg">바꾸기</button></div></div>' +
       (D().vault ? '<div class="card"><div class="row"><div class="txt"><div class="t">가계부 비밀번호</div><div class="s">' + (Store.locked() ? '잠겨 있습니다' : '열려 있습니다. 5분 동안 안 쓰면 잠깁니다') + '</div></div>' + (Store.locked() ? '' : '<button class="btn outline" id="lockNow">잠그기</button>') + '</div></div>' : '') +
       '<div class="card"><div class="row"><div class="txt"><div class="t">일정 알림</div><div class="s">' + notifText() + '</div></div>' + (!Store.canPush() || Notification.permission === 'denied' ? '' : Store.pushOn() ? '<button class="btn outline" id="notifOff">끄기</button>' : '<button class="btn outline" id="notif">켜기</button>') + '</div>' + (Store.pushOn() ? '<div class="row"><div class="txt"><div class="s">1분 안에 이 폰으로 옵니다</div></div><button class="btn outline" id="notifTry">시험 알림</button></div>' +
-        '<div class="row"><div class="txt"><div class="t">안 한 숙제 알림</div><div class="s">일일 숙제가 남았을 때만</div></div><select class="in" id="hwAt" aria-label="안 한 숙제 알림 시각">' + hwTimes().map(h => '<option value="' + h + '"' + (h === D().settings.hwAlarm ? ' selected' : '') + '>' + (h ? NB.Clock12(h) : '끄기') + '</option>').join('') + '</select></div>' : '') + '<div class="err" id="notifErr"></div></div>' +
+        '<div class="row"><div class="txt"><div class="t">안 한 숙제 알림</div><div class="s">주간 숙제는 초기화 전날에</div></div><select class="in" id="hwAt" aria-label="안 한 숙제 알림 시각">' + hwTimes().map(h => '<option value="' + h + '"' + (h === D().settings.hwAlarm ? ' selected' : '') + '>' + (h ? NB.Clock12(h) : '끄기') + '</option>').join('') + '</select></div>' : '') + '<div class="err" id="notifErr"></div></div>' +
       '<div class="field"><label>화면 모드</label><div class="seg" id="th">' + [['auto', '기기와 같게'], ['light', '밝게'], ['dark', '어둡게']].map(([k, n]) => '<button data-th="' + k + '" class="' + (k === theme ? 'on' : '') + '">' + n + '</button>').join('') + '</div></div>' +
       '<p class="note">가계부 비밀번호를 걸고 바꾸는 것과 엑셀로 내보내기는 PC 내비서에서 해 주세요.</p>' +
       '<div class="foot"><button class="btn danger" id="logout">로그아웃</button><span style="flex:1"></span><button class="btn primary" id="close">닫기</button></div>');
@@ -193,25 +193,38 @@
       (sorting ? '<span class="grip" role="img" aria-label="끌어서 옮기기">≡</span>' : it.kind !== 'hw' ? '<button class="more-btn" data-edit="' + esc(it.key) + '" aria-label="고치기">⋯</button>' : '') + '</div>';
   }
   const secHead = (name, n, btn) => '<div class="h2"><b>' + name + '</b>' + (n ? '<i>' + n + '</i>' : '') + '<span></span>' + (btn || '') + '</div>';
+  // 상대가 같이 보기로 올린 일정. 내 기록이 아니라 읽기만 한다
+  const shEvents = () => (Store.shared ? Store.shared.events : []), shName = () => (Store.shared ? Store.shared.email.split('@')[0] : '');
+  const shOn = d => NB.On({ events: shEvents() }, d), byTime = (a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
+  // 그날 내 일정과 상대 일정을 시간순으로. sh 는 상대 것
+  const bothOn = d => NB.On(D(), d).map(e => ({ e, time: e.time, sh: false })).concat(shOn(d).map(e => ({ e, time: e.time, sh: true }))).sort(byTime);
+  function sharedSheet(e, day) {
+    const s = openSheet('<h2>' + esc(e.title) + '</h2><div class="card"><div class="row"><div class="txt"><div class="t">' + md(day) + '</div><div class="s">' + NB.Clock12(e.time) + (e.repeat !== 'none' ? ' · ' + (REPEATS.find(r => r[0] === e.repeat) || ['', ''])[1] : '') + '</div></div></div></div>' +
+      (e.memo ? '<p class="note" style="white-space:pre-wrap;color:var(--ink)">' + esc(e.memo) + '</p>' : '') + '<p class="note">' + esc(shName()) + '님이 같이 보기로 올린 일정입니다. 고치거나 지우는 것은 올린 사람만 할 수 있습니다.</p><div class="foot"><button class="btn primary" id="close">닫기</button></div>');
+    s.querySelector('#close').onclick = closeSheet;
+  }
   const quiet = t => '<div class="quiet">' + t + '</div>';
   function pToday() {
     const n = now(), today = NB.D(n), items = NB.TodayItems(D(), n), left = items.filter(i => !i.done), h = NB.Holiday(n), done = items.filter(i => i.done && i.kind !== 'event');
-    const evs = items.filter(i => i.kind === 'event').sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0)), todos = left.filter(i => i.kind === 'todo'), hws = left.filter(i => i.kind === 'hw');
-    const parts = [['일정', left.length - todos.length - hws.length], ['할 일', todos.length], ['숙제', hws.length]].filter(x => x[1]).map(x => x[0] + ' ' + x[1] + '개').join(', ');
+    const shs = shOn(n).map(e => ({ sh: true, title: e.title, time: e.time, ev: e, done: false }));
+    const evs = items.filter(i => i.kind === 'event').concat(shs).sort(byTime), todos = left.filter(i => i.kind === 'todo'), hws = left.filter(i => i.kind === 'hw');
+    const parts = [['일정', left.length - todos.length - hws.length + shs.length], ['할 일', todos.length], ['숙제', hws.length]].filter(x => x[1]).map(x => x[0] + ' ' + x[1] + '개').join(', ');
     let s = '<div class="head"><b>' + md(n) + '</b>' + (h ? ' <span class="holi">' + esc(h) + '</span>' : '') + '<br>' + (parts ? parts + ' 남음' : items.length ? '오늘 할 일을 모두 끝냈습니다' : '') + '</div>';
     s += '<div class="add" style="margin-bottom:0"><input class="in" id="quick" aria-label="빠른 입력" placeholder="내일 3시 치과, 점심 9000" enterkeyhint="done" autocomplete="off" maxlength="200" value="' + esc(draft.text) + '"><button class="btn primary" id="addQ">추가</button></div><div id="qv" aria-live="polite"></div>';
+    const dd = NB.Ddays(D().events, n).map(x => ({ ...x, w: 'me' })).concat(NB.Ddays(shEvents(), n).map(x => ({ ...x, w: 'sh' }))).sort((a, b) => a.n - b.n);
+    if (dd.length) s += '<div class="chips ddays">' + dd.map(x => '<button data-dd="' + x.w + '|' + esc(x.ev.id) + '|' + NB.D(NB.addDays(NB.dayOf(n), x.n)) + '"><b>' + NB.DdayText(x.n) + '</b><span>' + esc(x.ev.title) + '</span></button>').join('') + '</div>';
 
     // 일정: 시간순, 지금 선, 바로 다음 일정은 색으로
-    s += secHead('일정', left.length - todos.length - hws.length, '<button class="more" id="addEv">추가</button>');
+    s += secHead('일정', left.length - todos.length - hws.length + shs.length, '<button class="more" id="addEv">추가</button>');
     if (!evs.length) s += quiet('오늘 일정이 없습니다');
     else {
       const mins = NB.Mins(NB.pad(n.getHours()) + ':' + NB.pad(n.getMinutes())), next = evs.find(i => !i.done && i.time && NB.Mins(i.time) >= mins), line = '<div class="nowline"><span>지금 ' + NB.Clock12(NB.pad(n.getHours()) + ':' + NB.pad(n.getMinutes())).slice(3) + '</span></div>';
       let marked = !evs.some(i => i.time); s += '<div class="card">';
       for (const it of evs) {
         if (!marked && it.time && NB.Mins(it.time) >= mins) { s += line; marked = true; }
-        const past = it.time && NB.Mins(it.time) < mins, memo = (it.ev.memo || '').replace(/\s+/g, ' ').trim();
-        s += '<div class="row ev' + (it.done ? ' done' : past ? ' past' : '') + (it === next ? ' next' : '') + '" data-key="' + esc(it.key) + '"><span class="when">' + NB.Clock12(it.time) + '</span><div class="txt"><div class="t">' + esc(it.title || '(제목 없음)') + '</div>' + (memo ? '<div class="s">' + esc(memo) + '</div>' : '') + '</div>' +
-          (it === next ? '<span class="r">' + NB.Left(NB.at(n, it.time) - n) + ' 뒤</span>' : past && !it.done ? '<span class="r">지남</span>' : '') + '<span class="check ev' + (it.done ? ' on' : '') + '"></span><button class="more-btn" data-edit="' + esc(it.key) + '" aria-label="고치기">⋯</button></div>';
+        const past = it.time && NB.Mins(it.time) < mins, memo = [it.sh ? shName() : it.ev.share ? '같이 보기' : '', (it.ev.memo || '').replace(/\s+/g, ' ').trim()].filter(Boolean).join(' · ');
+        s += '<div class="row ev' + (it.done ? ' done' : past ? ' past' : '') + (it === next ? ' next' : '') + (it.sh ? '" data-sev="' + esc(it.ev.id) + '|' + today : '" data-key="' + esc(it.key)) + '"><span class="when">' + NB.Clock12(it.time) + '</span><div class="txt"><div class="t">' + esc(it.title || '(제목 없음)') + '</div>' + (memo ? '<div class="s">' + esc(memo) + '</div>' : '') + '</div>' +
+          (it === next ? '<span class="r">' + NB.Left(NB.at(n, it.time) - n) + ' 뒤</span>' : past && !it.done ? '<span class="r">지남</span>' : '') + (it.sh ? '</div>' : '<span class="check ev' + (it.done ? ' on' : '') + '"></span><button class="more-btn" data-edit="' + esc(it.key) + '" aria-label="고치기">⋯</button></div>');
       }
       s += (marked ? '' : line) + '</div>';
     }
@@ -235,10 +248,10 @@
     // 앞으로 7일
     s += secHead('앞으로 7일', 0, '<button class="more" data-go="calendar">캘린더</button>'); let up = '';
     for (let i = 1; i <= 7; i++) {
-      const d = NB.addDays(NB.dayOf(n), i), k = NB.D(d), ho = NB.Holiday(d), es = NB.On(D(), d).filter(e => e.repeat !== 'daily' && e.repeat !== 'weekday'), ts = D().todos.filter(t => !t.doneAt && t.date === k);
+      const d = NB.addDays(NB.dayOf(n), i), k = NB.D(d), ho = NB.Holiday(d), es = bothOn(d).filter(x => x.e.repeat !== 'daily' && x.e.repeat !== 'weekday'), ts = D().todos.filter(t => !t.doneAt && t.date === k);
       if (!es.length && !ts.length && !ho) continue;
       up += '<div class="day-h' + (ho ? ' holi' : '') + '">' + (i === 1 ? '내일, ' : '') + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + NB.Kday(d) + (ho ? ', ' + esc(ho) : '') + '</div>' +
-        es.map(e => '<div class="row slim" data-up="events|' + esc(e.id) + '|' + k + '"><span class="when">' + NB.Clock12(e.time) + '</span><div class="txt"><div class="t">' + esc(e.title) + '</div></div></div>').join('') +
+        es.map(({ e, sh }) => '<div class="row slim" ' + (sh ? 'data-sev="' + esc(e.id) + '|' + k : 'data-up="events|' + esc(e.id) + '|' + k) + '"><span class="when">' + NB.Clock12(e.time) + '</span><div class="txt"><div class="t">' + esc(e.title) + '</div></div>' + (sh ? '<span class="r who">' + esc(shName()) + '</span>' : '') + '</div>').join('') +
         ts.map(t => '<div class="row slim" data-up="todos|' + esc(t.id) + '|' + k + '"><span class="when">할 일</span><div class="txt"><div class="t">' + esc(t.title) + '</div></div></div>').join('');
     }
     return s + (up ? '<div class="card" style="padding:4px 0 6px">' + up + '</div>' : quiet('예정된 일정이 없습니다'));
@@ -317,12 +330,14 @@
       '<div class="field"><label>시각 (비우면 종일)</label><input class="in" id="eh" type="time" value="' + esc(e.time) + '"></div></div>' +
       '<div class="two"><div class="field"><label>반복</label><select class="in" id="er">' + opt(REPEATS, e.repeat) + '</select></div>' +
       '<div class="field"><label>알림</label><select class="in" id="ea">' + opt(rem, e.remind) + '</select></div></div>' +
-      '<div class="field"><label>메모</label><textarea class="in" id="em" rows="3" maxlength="2000">' + esc(e.memo) + '</textarea></div><div class="err"></div>' +
+      '<div class="field"><label>메모</label><textarea class="in" id="em" rows="3" maxlength="2000">' + esc(e.memo) + '</textarea></div>' +
+      '<div class="field"><label class="tick"><input type="checkbox" id="edd"' + (e.dday ? ' checked' : '') + '><span>D-day로 표시</span></label>' +
+      (Store.shared || e.share ? '<label class="tick"><input type="checkbox" id="esh"' + (e.share ? ' checked' : '') + '><span>' + (Store.shared ? esc(shName()) + '님과 같이 보기 (메모 포함)' : '같이 보기') + '</span></label>' : '') + '</div><div class="err"></div>' +
       '<div class="foot">' + (isNew ? '<button class="btn outline" id="cancel">취소</button>' : '<button class="btn danger" id="del">지우기</button>') + '<button class="btn primary" id="ok">저장</button></div>');
     s.querySelector('#ok').onclick = () => {
       const t = val('#et'), d = val('#ed'); if (!t) return err('제목을 적어 주세요', '#et'); if (!NB.TryDate(d)) return err('날짜를 골라 주세요', '#ed');
       const h = val('#eh');
-      Object.assign(e, { title: t, date: d, time: /^\d{2}:\d{2}$/.test(h) ? h : '', repeat: val('#er') || 'none', remind: parseInt(val('#ea'), 10), memo: $('#sheet #em').value });
+      Object.assign(e, { title: t, date: d, time: /^\d{2}:\d{2}$/.test(h) ? h : '', repeat: val('#er') || 'none', remind: parseInt(val('#ea'), 10), memo: $('#sheet #em').value, dday: $('#sheet #edd').checked, share: $('#sheet #esh') ? $('#sheet #esh').checked : e.share });
       if (e.remind >= 0 && !e.time) e.remind = -1;
       if (isNew) { e.id = NB.NewId(); D().events.push(e); }
       closeSheet(); changed(); toast(isNew ? '일정을 넣었습니다' : '고쳤습니다');
@@ -411,15 +426,15 @@
     s += '<div class="card"><div class="grid">' + WEEKDAYS.map(w => '<div class="wd">' + w + '</div>').join('');
     const weeks = Math.ceil((first.getDay() + NB.daysIn(y, m)) / 7);
     for (let i = 0; i < weeks * 7; i++) {
-      const d = NB.addDays(start, i), k = NB.D(d), evs = NB.On(D(), d).length, tds = D().todos.filter(t => !t.doneAt && t.date === k).length;
+      const d = NB.addDays(start, i), k = NB.D(d), evs = NB.On(D(), d).length, shs = shOn(d).length, tds = D().todos.filter(t => !t.doneAt && t.date === k).length;
       const cls = ['day', d.getMonth() !== m ? 'other' : '', d.getDay() === 0 ? 'sun' : d.getDay() === 6 ? 'sat' : '', NB.Holiday(d) ? 'holi' : '', k === today ? 'today' : '', k === sel ? 'sel' : ''].filter(Boolean).join(' ');
-      s += '<button class="' + cls + '" data-day="' + k + '"><span class="n">' + d.getDate() + '</span><span class="dots">' + '<i></i>'.repeat(Math.min(3, evs)) + (tds ? '<i class="t"></i>' : '') + '</span></button>';
+      s += '<button class="' + cls + '" data-day="' + k + '"><span class="n">' + d.getDate() + '</span><span class="dots">' + '<i></i>'.repeat(Math.min(3, evs)) + (shs ? '<i class="s"></i>' : '') + (tds ? '<i class="t"></i>' : '') + '</span></button>';
     }
     s += '</div></div>';
-    const h = NB.Holiday(calSel), evs = NB.On(D(), calSel), tds = D().todos.filter(t => t.date === sel);
+    const h = NB.Holiday(calSel), evs = bothOn(calSel), tds = D().todos.filter(t => t.date === sel);
     s += '<div class="sec">' + md(calSel) + (h ? ' <span class="holi">' + esc(h) + '</span>' : '') + '</div><div class="card">';
     if (!evs.length && !tds.length) s += '<div class="empty">일정이 없습니다</div>';
-    for (const e of evs) s += '<div class="row' + (e.doneDates.includes(sel) ? ' done' : '') + '" data-ev="' + esc(e.id) + '"><div class="txt"><div class="t">' + esc(e.title) + '</div><div class="s">' + NB.Clock12(e.time) + (e.repeat !== 'none' ? ' · ' + REPEATS.find(r => r[0] === e.repeat)[1] : '') + (e.memo ? ' · ' + esc(e.memo.split('\n')[0]) : '') + '</div></div></div>';
+    for (const { e, sh } of evs) s += '<div class="row' + (e.doneDates.includes(sel) ? ' done' : '') + (sh ? '" data-sev="' + esc(e.id) + '|' + sel : '" data-ev="' + esc(e.id)) + '"><div class="txt"><div class="t">' + esc(e.title) + '</div><div class="s">' + NB.Clock12(e.time) + (e.repeat !== 'none' ? ' · ' + REPEATS.find(r => r[0] === e.repeat)[1] : '') + (sh ? ' · ' + esc(shName()) : e.share ? ' · 같이 보기' : '') + (e.memo ? ' · ' + esc(e.memo.split('\n')[0]) : '') + '</div></div></div>';
     for (const t of tds) s += '<div class="row' + (t.doneAt ? ' done' : '') + '" data-todo="' + esc(t.id) + '"><span class="check' + (t.doneAt ? ' on' : '') + '"></span><div class="txt"><div class="t">' + esc(t.title) + '</div><div class="s">할 일</div></div><button class="more-btn" data-etodo="' + esc(t.id) + '" aria-label="고치기">⋯</button></div>';
     if (!Store.locked()) { const tx = D().book.txs.filter(t => t.date === sel), out = NB.Total(tx, false), inc = NB.Total(tx, true); if (tx.length) s += '<div class="row" data-money="' + sel + '"><div class="txt"><div class="t">' + (out || !inc ? '쓴 돈' : '들어온 돈') + '</div></div><span class="r money' + (out || !inc ? '' : ' in') + '">' + NB.Won(out || !inc ? out : inc) + '</span><span class="chev">›</span></div>'; }
     s += '</div><button class="fab" id="addEv">+ 일정</button>';
@@ -654,6 +669,8 @@
     if (ds.kind) { draft.force = ds.kind; drawQuick(); return; }
     if (ds.go) return go(ds.go);
     if (ds.up) { const [k, id, d] = ds.up.split('|'), x = D()[k].find(i => i.id === id); if (x) k === 'events' ? eventSheet(x, NB.TryDate(d)) : todoSheet(x); return; }
+    if (ds.sev) { const [id, d] = ds.sev.split('|'), e = shEvents().find(x => x.id === id); if (e) sharedSheet(e, NB.TryDate(d)); return; }
+    if (ds.dd) { const [w, id, d] = ds.dd.split('|'), e = (w === 'sh' ? shEvents() : D().events).find(x => x.id === id); if (e) (w === 'sh' ? sharedSheet : eventSheet)(e, NB.TryDate(d)); return; }
     if (ds.etodo) { const t = D().todos.find(x => x.id === ds.etodo); if (t) todoSheet(t); return; }
     if (ds.money) { const d = NB.TryDate(ds.money); ledMonth = new Date(d.getFullYear(), d.getMonth(), 1); ledYear = false; return go('ledger'); }
     if (ds.fixed) { const f = D().book.fixeds.find(x => x.id === ds.fixed); if (f) fixedSheet(f); return; }

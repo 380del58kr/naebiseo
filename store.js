@@ -11,6 +11,7 @@ const Store = (() => {
     conf: get('nb.conf', { url: cfg.url || '', key: cfg.key || '', email: '' }),
     sess: get('nb.sess', null),          // { refresh, access, until }
     meta: get('nb.meta', { rev: 0, base: '' }),   // 지난번 온라인과 맞춘 번호와 내용
+    shared: get('nb.shared', null),      // 상대가 같이 보기로 올린 일정 { rev, email, events }. 읽기만 한다
     status: { busy: false, at: get('nb.at', ''), error: '' },
     onChange: () => {}, onAuthLost: () => {}, onStatus: () => {}, beforeLock: () => {},
   };
@@ -105,7 +106,7 @@ const Store = (() => {
     S.conf = { url: url.replace(/\/+$/, ''), key: k, email };
     try { take(await api('/auth/v1/token?grant_type=password', { email, password: pw })); }
     catch (e) { S.conf = old; throw e; }
-    if (old.email !== email || old.url !== S.conf.url) { S.meta = { rev: 0, base: '' }; put('nb.meta', S.meta); }
+    if (old.email !== email || old.url !== S.conf.url) { S.shared = null; LS.removeItem('nb.shared'); S.meta = { rev: 0, base: '' }; put('nb.meta', S.meta); }
     put('nb.conf', S.conf);
   }
   // 로그인 비밀번호 바꾸기. 지금 비밀번호로 한 번 더 로그인해 본인인지 확인한 뒤 바꾼다. 다른 기기는 서버가 로그아웃시킨다
@@ -124,8 +125,8 @@ const Store = (() => {
   }
   // 이 폰의 기록을 모두 지우고 로그아웃 (온라인 기록은 그대로)
   function logout() {
-    key = null; lastPlain = null; S.sess = null; S.meta = { rev: 0, base: '' }; S.data = NB.Data();
-    for (const k of ['nb.push', 'nb.pushAt', 'nb.sess', 'nb.meta', 'nb.local', 'nb.at', 'nb.fired']) LS.removeItem(k);
+    key = null; lastPlain = null; S.sess = null; S.meta = { rev: 0, base: '' }; S.data = NB.Data(); S.shared = null;
+    for (const k of ['nb.shared', 'nb.push', 'nb.pushAt', 'nb.sess', 'nb.meta', 'nb.local', 'nb.at', 'nb.fired']) LS.removeItem(k);
   }
 
   // 받은 내용(text)을 지난번 맞춘 내용(baseText)을 기준으로 합친다 (PC 의 MergeIn 과 같은 규칙)
@@ -180,6 +181,15 @@ const Store = (() => {
   // 하루 한 번 주소를 다시 알려 준다 (아이폰이 주소를 바꾸는 때가 있다)
   const pushKeep = () => { if (pushOn() && loggedIn() && get('nb.pushAt', '') !== NB.D(new Date())) pushStart(false).catch(() => { }); };
 
+  // 상대가 같이 보기로 표시한 일정 받기. 못 받으면 지난번 것을 그대로 둔다
+  async function pullShared(tk) {
+    const who = S.conf.email; let j;
+    try { j = await api('/rest/v1/rpc/shared_events', { p_rev: S.shared ? S.shared.rev : -1 }, tk); } catch (e) { return; }
+    if (!loggedIn() || S.conf.email !== who) return;
+    if (!j || typeof j.rev !== 'number') { if (S.shared) { S.shared = null; LS.removeItem('nb.shared'); S.onChange(false); } return; }
+    if (!j.email) return;
+    S.shared = { rev: j.rev, email: j.email, events: (j.events || []).map(NB.Ev) }; put('nb.shared', S.shared); S.onChange(false);
+  }
   function status(p) { Object.assign(S.status, p); S.onStatus(S.status); }
   async function sync() {
     clearTimeout(syncTimer); syncTimer = 0;
@@ -204,6 +214,7 @@ const Store = (() => {
         const n = await api('/rest/v1/rpc/save_doc', { p_body: text, p_rev: S.meta.rev, p_by: '폰' }, tk);
         if (n > 0) { S.meta = { rev: n, base: text }; put('nb.meta', S.meta); } else again = true;   // 그사이 PC 가 먼저 바꿈
       }
+      await pullShared(tk);
       const at = NB.Stamp(new Date()); put('nb.at', at);
       status({ busy: false, at, error: '' });
     } catch (e) {

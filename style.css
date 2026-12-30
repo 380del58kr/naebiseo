@@ -188,3 +188,7 @@ input.in:focus, select.in:focus, textarea.in:focus { border-color: var(--accent)
 .padfoot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -6px 4px 0; font-size: 13px; color: var(--sub); }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 #hwAt { width: auto; min-width: 128px; flex: none; margin: 0; }
+/* D-day, 같이 보는 일정 */
+.ddays { margin: 14px 0 0; } .ddays button { display: flex; align-items: center; gap: 7px; max-width: 100%; height: 44px; border-radius: 22px; }
+.ddays b { flex: none; color: var(--accent); font-variant-numeric: tabular-nums; } .ddays span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.day .dots i.s { background: var(--green); } .r.who { color: var(--green); max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

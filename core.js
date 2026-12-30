@@ -41,7 +41,7 @@ const NB = (() => {
   const OUT_CATS = ['식비', '카페·간식', '교통', '생활용품', '쇼핑', '주거·통신', '의료', '게임·취미', '경조사', '기타'];
   const IN_CATS = ['월급', '부수입', '용돈', '환급', '기타'];
   const Todo = (o = {}) => ({ id: str(o.id), title: str(o.title), date: str(o.date), doneAt: str(o.doneAt) });
-  const Ev = (o = {}) => ({ id: str(o.id), title: str(o.title), date: str(o.date), time: str(o.time), memo: str(o.memo), repeat: str(o.repeat || 'none'), remind: num(o.remind, -1), doneDates: strs(o.doneDates), skipDates: strs(o.skipDates) });
+  const Ev = (o = {}) => ({ id: str(o.id), title: str(o.title), date: str(o.date), time: str(o.time), memo: str(o.memo), repeat: str(o.repeat || 'none'), remind: num(o.remind, -1), doneDates: strs(o.doneDates), skipDates: strs(o.skipDates), dday: bool(o.dday, false), share: bool(o.share, false) });
   const HwTask = (o = {}) => ({ id: str(o.id), title: str(o.title), stamp: str(o.stamp), weekly: bool(o.weekly, false), showToday: bool(o.showToday, true), target: num(o.target, 1), count: num(o.count, 0) });
   const Game = (o = {}) => ({ id: str(o.id), name: str(o.name), dailyTime: str(o.dailyTime || '05:00'), weeklyTime: str(o.weeklyTime || '05:00'), weeklyDay: num(o.weeklyDay, 1), color: num(o.color, 0), tasks: list(o.tasks, HwTask) });
   const Settings = (o = {}) => ({ hwAlarm: str(o.hwAlarm), trayTold: bool(o.trayTold, false), x: num(o.x, -1), y: num(o.y, -1), w: num(o.w, 1140), h: num(o.h, 780) });
@@ -63,7 +63,8 @@ const NB = (() => {
     if (!o || !Array.isArray(o.todos) || !Array.isArray(o.events) || !Array.isArray(o.games)) throw new Error('내용이 비어 있음');
     return Data(o);
   }
-  const J = o => JSON.stringify(o === undefined ? null : o);
+  // dday·share 는 켰을 때만 적는다. 이 칸을 모르는 옛 버전과 서로 되풀이해 올리지 않게 (PC FileText 와 같다)
+  const J = o => JSON.stringify(o === undefined ? null : o).replace(/,"(?:dday|share)":false/g, '');
   const clone = o => JSON.parse(JSON.stringify(o));
 
   // ---- 숙제 초기화 ----
@@ -94,6 +95,17 @@ const NB = (() => {
   }
   const ord = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const On = (data, d) => data.events.filter(e => Occurs(e, d)).sort((a, b) => ord(a.time || '', b.time || ''));
+
+  // ---- D-day: 오늘부터 다음 날짜까지 며칠. 지났거나 표시하지 않은 것은 -1 ----
+  function DdayLeft(e, now) {
+    const s = TryDate(e.date), t = dayOf(now); if (!e.dday || !s) return -1;
+    const from = s > t ? dayOf(s) : t;
+    if (e.repeat === 'none' && s < t) return -1;
+    for (let i = 0; i <= 1100; i++) { const d = addDays(from, i); if (Occurs(e, d)) return Math.round((d - t) / 86400000); }
+    return -1;
+  }
+  const Ddays = (events, now) => events.map(e => ({ ev: e, n: DdayLeft(e, now) })).filter(x => x.n >= 0).sort((a, b) => a.n - b.n);
+  const DdayText = n => (n === 0 ? 'D-DAY' : 'D-' + n);
 
   // ---- 오늘 목록 ----
   function TodayItems(data, now) {
@@ -323,7 +335,7 @@ const NB = (() => {
   return {
     pad, D, Stamp, Ym, NewId, dayOf, addDays, daysIn, TryDate, Mins, at, Clock12, Left, Kday,
     Todo, Ev, HwTask, Game, Tx, Fixed, Book, Memo, Vault, Data, Parse, J, clone,
-    PeriodStart, NextReset, Count, HwDone, Bump, Occurs, On, TodayItems, Move, DueAlarms, Holiday,
+    PeriodStart, NextReset, Count, HwDone, Bump, Occurs, On, Ddays, DdayText, TodayItems, Move, DueAlarms, Holiday,
     Won, ParseMoney, RunFixed, FixedLeft, In, Total, ByCat, PrevSpent,
     Lines, MemoTitle, FindMemos, Snippet, TodoLines,
     Seal, Open, ByPw, ByCode, SecretText, OpenBody, te, td, b64, unb64, Merge
