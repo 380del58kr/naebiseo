@@ -125,6 +125,15 @@ const NB = (() => {
     return known;
   }
 
+  // 안 끝난 목록에서 key 를 to 번째로 옮긴다. 끝낸 것들의 자리도 지킨다 (PC 의 Move 와 같다)
+  function Move(data, now, key, to) {
+    const full = TodayItems(data, now), vis = full.filter(i => !i.done && i.key !== key).map(i => i.key), keys = full.map(i => i.key), k = keys.indexOf(key);
+    if (k < 0) return;
+    keys.splice(k, 1); to = Math.max(0, Math.min(to, vis.length));
+    keys.splice(vis.length === 0 ? keys.length : to > 0 ? keys.indexOf(vis[to - 1]) + 1 : keys.indexOf(vis[0]), 0, key);
+    data.order = keys.concat(data.order.filter(x => !keys.includes(x)));
+  }
+
   // ---- 알림 (폰은 열려 있을 때만. 울린 것은 폰에만 적어 두어 PC 알림을 막지 않는다) ----
   function DueAlarms(data, now, fired) {
     const r = [];
@@ -240,6 +249,9 @@ const NB = (() => {
     return rest[0] || '';
   }
 
+  // 줄마다 할 일 하나. 앞의 -, *, 1., [ ] 같은 표시는 뗀다
+  const TodoLines = s => Lines(s).map(l => l.replace(/^(?:(?:[-*•·]|\d{1,2}[.)])\s+)?(?:\[[ xX]?\]\s*)?/, '').trim()).filter(l => l !== '' && !/^[-=_*]+$/.test(l)).map(l => l.slice(0, 200));
+
   // ---- 암호 (PC 와 똑같이: PBKDF2-SHA256 → 무작위 열쇠, AES-256-CBC + HMAC-SHA256) ----
   const S = crypto.subtle, te = new TextEncoder(), td = new TextDecoder();
   const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
@@ -311,9 +323,9 @@ const NB = (() => {
   return {
     pad, D, Stamp, Ym, NewId, dayOf, addDays, daysIn, TryDate, Mins, at, Clock12, Left, Kday,
     Todo, Ev, HwTask, Game, Tx, Fixed, Book, Memo, Vault, Data, Parse, J, clone,
-    PeriodStart, NextReset, Count, HwDone, Bump, Occurs, On, TodayItems, DueAlarms, Holiday,
+    PeriodStart, NextReset, Count, HwDone, Bump, Occurs, On, TodayItems, Move, DueAlarms, Holiday,
     Won, ParseMoney, RunFixed, FixedLeft, In, Total, ByCat, PrevSpent,
-    Lines, MemoTitle, FindMemos, Snippet,
+    Lines, MemoTitle, FindMemos, Snippet, TodoLines,
     Seal, Open, ByPw, ByCode, SecretText, OpenBody, te, td, b64, unb64, Merge
   };
 })();

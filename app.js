@@ -8,7 +8,14 @@
   const now = () => new Date();
   const GAME_COLORS = ['#2B57D9', '#C2571A', '#1F8A5B', '#8A3FC4', '#C22F5E', '#5C6372'];
   const GAME_DARK = ['#7C9DFF', '#F0935A', '#4CC38A', '#BE86F0', '#F0769B', '#A0A8B7'];
-  const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
+  // 화면 모드: 기기와 같게(auto), 밝게(light), 어둡게(dark). 이 폰에만 적용된다
+  let theme = Store.get('nb.theme', 'auto');
+  const dark = () => theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+  function applyTheme() {
+    document.documentElement.dataset.theme = theme;
+    document.querySelectorAll('meta[name=theme-color]').forEach(m => { m.content = dark() ? '#15171C' : '#F4F5F8'; });
+  }
+  applyTheme(); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { applyTheme(); render(); });
   const gameColor = i => (dark() ? GAME_DARK : GAME_COLORS)[Math.abs(i) % 6];
   const REPEATS = [['none', '반복 안 함'], ['daily', '매일'], ['weekday', '평일마다'], ['weekly', '매주'], ['monthly', '매월'], ['yearly', '매년']];
   const REMINDS = [[-1, '알림 없음'], [0, '시작할 때'], [5, '5분 전'], [10, '10분 전'], [15, '15분 전'], [30, '30분 전'], [60, '1시간 전'], [120, '2시간 전'], [1440, '하루 전']];
@@ -19,6 +26,11 @@
   let calMonth = NB.dayOf(now()); calMonth.setDate(1);
   let calSel = NB.dayOf(now());
   let ledMonth = new Date(now().getFullYear(), now().getMonth(), 1);
+  let ledYear = false, showDone = false, sorting = false, dirty = false;
+  const draft = { text: '', force: null };                       // 적다 만 빠른 입력
+  // 회사·집 메모장. PC 바탕화면 메모장과 같은 메모다. 고른 탭은 이 폰에만 기억한다
+  const PADS = { office: ['desktop-pad', '회사'], home: ['desktop-pad-home', '집'] }, PAD_IDS = ['desktop-pad', 'desktop-pad-home'];
+  let memoTab = Store.get('nb.memoTab', 'all'), padBase = '', padTimer = 0;
   let memoQ = '', undo = null, lastTouch = Date.now(), hiddenAt = 0;
   const fired = Store.get('nb.fired', []);
 
@@ -39,26 +51,27 @@
     const s = $('#sheet'); s.className = full ? 'full' : ''; s.innerHTML = '<div class="grab"></div>' + html;
     $('#sheetLayer').hidden = false; return s;
   }
-  function closeSheet() { $('#sheetLayer').hidden = true; $('#sheet').innerHTML = ''; render(); }
+  function closeSheet() { closeSheet.flush = null; $('#sheetLayer').hidden = true; $('#sheet').innerHTML = ''; render(); }
   $('#scrim').onclick = () => { if (closeSheet.guard && closeSheet.guard() === false) return; closeSheet(); };
   const opt = (list, v) => list.map(([k, n]) => '<option value="' + esc(k) + '"' + (String(k) === String(v) ? ' selected' : '') + '>' + esc(n) + '</option>').join('');
   const val = sel => { const e = $('#sheet ' + sel); return e ? e.value.trim() : ''; };
   const err = (m, focus) => { const e = $('#sheet .err'); if (e) e.textContent = m; if (focus) { const f = $('#sheet ' + focus); if (f) f.focus(); } };
 
   function go(p) {
-    page = p; Store.put('nb.page', p); window.scrollTo(0, 0); render();
+    flushPad(); sorting = false; page = p; Store.put('nb.page', p); window.scrollTo(0, 0); render();
   }
   document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => go(b.dataset.page));
 
   function render() {
     if (!Store.loggedIn()) { renderLogin(); return; }
+    dirty = false; flushPad();
     $('#tabs').hidden = false;
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.page === page));
     const names = { today: '오늘', homework: '숙제', calendar: '캘린더', ledger: '가계부', memo: '메모' };
     titleEl.textContent = names[page] || '내비서';
     const y = window.scrollY;
-    main.innerHTML = ({ today: pToday, homework: pHomework, calendar: pCalendar, ledger: pLedger, memo: pMemo }[page] || pToday)();
-    window.scrollTo(0, y);
+    clearTimeout(padTimer); main.innerHTML = ({ today: pToday, homework: pHomework, calendar: pCalendar, ledger: pLedger, memo: pMemo }[page] || pToday)();
+    window.scrollTo(0, y); drawQuick(); padBase = $('#pad') ? $('#pad').value : '';
     showStatus(Store.status);
   }
 
@@ -67,7 +80,10 @@
     const d = $('#syncDot'); d.className = 'dot ' + (s.busy ? 'busy' : s.error ? 'err' : s.at ? 'ok' : '');
   }
   Store.onStatus = s => { showStatus(s); const st = $('#sheet .status'); if (st) st.innerHTML = statusHtml(); };
-  Store.onChange = merged => { if (merged) undo = null; if ($('#sheetLayer').hidden) render(); };
+  // 글을 적는 중이면 화면을 갈아엎지 않고 다 적은 뒤에 다시 그린다
+  const typing = () => { const a = document.activeElement; return !!a && main.contains(a) && /INPUT|TEXTAREA/.test(a.tagName); };
+  Store.onChange = merged => { if (merged) undo = null; if ($('#sheetLayer').hidden && !typing()) render(); else dirty = true; };
+  Store.beforeLock = () => { flushPad(); if (closeSheet.guard) { const g = closeSheet.guard; closeSheet.guard = null; g(); if (D().vault.memo) closeSheet(); } };
   Store.onAuthLost = () => { toast('로그인이 풀렸습니다. 다시 로그인해 주세요'); render(); };
   function statusHtml() {
     const s = Store.status;
@@ -81,9 +97,11 @@
       '<div class="card"><div class="status">' + statusHtml() + '</div><div class="row"><div class="txt"><div class="t">' + esc(Store.conf.email) + '</div><div class="s">PC 내비서와 같은 기록</div></div><button class="btn outline" id="syncNow">지금 맞추기</button></div></div>' +
       (D().vault ? '<div class="card"><div class="row"><div class="txt"><div class="t">가계부 비밀번호</div><div class="s">' + (Store.locked() ? '잠겨 있습니다' : '열려 있습니다. 5분 동안 안 쓰면 잠깁니다') + '</div></div>' + (Store.locked() ? '' : '<button class="btn outline" id="lockNow">잠그기</button>') + '</div></div>' : '') +
       '<div class="card"><div class="row"><div class="txt"><div class="t">일정 알림</div><div class="s">' + notifText() + '</div></div>' + (('Notification' in window) && Notification.permission === 'default' ? '<button class="btn outline" id="notif">켜기</button>' : '') + '</div></div>' +
-      '<p class="note">비밀번호를 걸고 바꾸는 것, 고정비와 예산, 분류 고치기는 PC 내비서에서 해 주세요.</p>' +
+      '<div class="field"><label>화면 모드</label><div class="seg" id="th">' + [['auto', '기기와 같게'], ['light', '밝게'], ['dark', '어둡게']].map(([k, n]) => '<button data-th="' + k + '" class="' + (k === theme ? 'on' : '') + '">' + n + '</button>').join('') + '</div></div>' +
+      '<p class="note">비밀번호를 걸고 바꾸는 것과 엑셀로 내보내기는 PC 내비서에서 해 주세요.</p>' +
       '<div class="foot"><button class="btn danger" id="logout">로그아웃</button><span style="flex:1"></span><button class="btn primary" id="close">닫기</button></div>');
     s.querySelector('#close').onclick = closeSheet;
+    s.querySelectorAll('#th button').forEach(b => b.onclick = () => { theme = b.dataset.th; Store.put('nb.theme', theme); applyTheme(); s.querySelectorAll('#th button').forEach(x => x.classList.toggle('on', x === b)); });
     s.querySelector('#syncNow').onclick = () => Store.sync();
     const ln = s.querySelector('#lockNow'); if (ln) ln.onclick = async () => { await Store.lock(); closeSheet(); toast('잠갔습니다'); };
     const nb = s.querySelector('#notif'); if (nb) nb.onclick = async () => { try { await Notification.requestPermission(); } catch (e) { } closeSheet(); };
@@ -136,16 +154,104 @@
       const late = Math.round((NB.dayOf(n) - NB.TryDate(it.todo.date)) / 86400000); sub = late === 1 ? '어제부터' : late + '일 밀림';
     }
     return '<div class="row' + (it.done ? ' done' : '') + '" data-key="' + esc(it.key) + '">' + check + '<div class="txt"><div class="t">' + esc(it.title || '(제목 없음)') + '</div>' + (sub ? '<div class="s">' + esc(sub) + '</div>' : '') + '</div>' + right +
-      (it.kind !== 'hw' ? '<button class="more-btn" data-edit="' + esc(it.key) + '" aria-label="고치기">⋯</button>' : '') + '</div>';
+      (sorting ? '<span class="grip" role="img" aria-label="끌어서 옮기기">≡</span>' : it.kind !== 'hw' ? '<button class="more-btn" data-edit="' + esc(it.key) + '" aria-label="고치기">⋯</button>' : '') + '</div>';
   }
+  const secHead = (name, n, btn) => '<div class="h2"><b>' + name + '</b>' + (n ? '<i>' + n + '</i>' : '') + '<span></span>' + (btn || '') + '</div>';
+  const quiet = t => '<div class="quiet">' + t + '</div>';
   function pToday() {
-    const n = now(), items = NB.TodayItems(D(), n), left = items.filter(i => !i.done), done = items.filter(i => i.done), h = NB.Holiday(n);
-    let s = '<div class="head"><b>' + md(n) + '</b>' + (h ? ' <span class="holi">' + esc(h) + '</span>' : '') + ' · 남은 일 ' + left.length + '개</div>';
-    s += '<div class="add"><input class="in" id="newTodo" placeholder="할 일 추가" enterkeyhint="done" maxlength="200"><button class="btn primary" id="addTodo">추가</button></div>';
-    s += '<div class="card">' + (left.length ? left.map(i => itemRow(i, n)).join('') : '<div class="empty">오늘 할 일을 다 했습니다</div>') + '</div>';
-    if (done.length) s += '<div class="sec">끝낸 것 ' + done.length + '</div><div class="card">' + done.map(i => itemRow(i, n)).join('') + '</div>';
-    s += '<button class="fab" id="addEv">+ 일정</button>';
-    return s;
+    const n = now(), today = NB.D(n), items = NB.TodayItems(D(), n), left = items.filter(i => !i.done), h = NB.Holiday(n), done = items.filter(i => i.done && i.kind !== 'event');
+    const evs = items.filter(i => i.kind === 'event').sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0)), todos = left.filter(i => i.kind === 'todo'), hws = left.filter(i => i.kind === 'hw');
+    const parts = [['일정', left.length - todos.length - hws.length], ['할 일', todos.length], ['숙제', hws.length]].filter(x => x[1]).map(x => x[0] + ' ' + x[1] + '개').join(', ');
+    let s = '<div class="head"><b>' + md(n) + '</b>' + (h ? ' <span class="holi">' + esc(h) + '</span>' : '') + '<br>' + (parts ? parts + ' 남음' : items.length ? '오늘 할 일을 모두 끝냈습니다' : '') + '</div>';
+    s += '<div class="add" style="margin-bottom:0"><input class="in" id="quick" aria-label="빠른 입력" placeholder="내일 3시 치과, 점심 9000" enterkeyhint="done" autocomplete="off" maxlength="200" value="' + esc(draft.text) + '"><button class="btn primary" id="addQ">추가</button></div><div id="qv" aria-live="polite"></div>';
+
+    // 일정: 시간순, 지금 선, 바로 다음 일정은 색으로
+    s += secHead('일정', left.length - todos.length - hws.length, '<button class="more" id="addEv">추가</button>');
+    if (!evs.length) s += quiet('오늘 일정이 없습니다');
+    else {
+      const mins = NB.Mins(NB.pad(n.getHours()) + ':' + NB.pad(n.getMinutes())), next = evs.find(i => !i.done && i.time && NB.Mins(i.time) >= mins), line = '<div class="nowline"><span>지금 ' + NB.Clock12(NB.pad(n.getHours()) + ':' + NB.pad(n.getMinutes())).slice(3) + '</span></div>';
+      let marked = !evs.some(i => i.time); s += '<div class="card">';
+      for (const it of evs) {
+        if (!marked && it.time && NB.Mins(it.time) >= mins) { s += line; marked = true; }
+        const past = it.time && NB.Mins(it.time) < mins, memo = (it.ev.memo || '').replace(/\s+/g, ' ').trim();
+        s += '<div class="row ev' + (it.done ? ' done' : past ? ' past' : '') + (it === next ? ' next' : '') + '" data-key="' + esc(it.key) + '"><span class="when">' + NB.Clock12(it.time) + '</span><div class="txt"><div class="t">' + esc(it.title || '(제목 없음)') + '</div>' + (memo ? '<div class="s">' + esc(memo) + '</div>' : '') + '</div>' +
+          (it === next ? '<span class="r">' + NB.Left(NB.at(n, it.time) - n) + ' 뒤</span>' : past && !it.done ? '<span class="r">지남</span>' : '') + '<span class="check ev' + (it.done ? ' on' : '') + '"></span><button class="more-btn" data-edit="' + esc(it.key) + '" aria-label="고치기">⋯</button></div>';
+      }
+      s += (marked ? '' : line) + '</div>';
+    }
+
+    const sortBtn = l => (l.length > 1 || sorting ? '<button class="more" id="sort">' + (sorting ? '순서 정하기 끝' : '순서') + '</button>' : '');
+    s += secHead('할 일', todos.length, sortBtn(todos) + '<button class="more" id="newT">추가</button>');
+    s += todos.length ? '<div class="card">' + todos.map(i => itemRow(i, n)).join('') + '</div>' : quiet(done.some(i => i.kind === 'todo') ? '할 일을 모두 끝냈습니다' : '오늘 할 일이 없습니다');
+    if (D().games.some(g => g.tasks.length)) {
+      s += secHead('숙제', hws.length, '<button class="more" data-go="homework">전체 보기</button>');
+      s += hws.length ? '<div class="card">' + hws.map(i => itemRow(i, n)).join('') + '</div>' : quiet('오늘 숙제를 모두 끝냈습니다');
+    }
+    if (done.length) s += '<button class="btn fold" id="showDone">' + (showDone ? '끝낸 것 접기' : '끝낸 것 ' + done.length + '개 보기') + '</button>' + (showDone ? '<div class="card">' + done.map(i => itemRow(i, n)).join('') + '</div>' : '');
+
+    s += secHead('가계부', 0, '');
+    if (Store.locked()) s += '<div class="card"><div class="row" data-go="ledger"><div class="txt"><div class="t">잠겨 있습니다</div></div><span class="r">열기</span><span class="chev">›</span></div></div>';
+    else {
+      const b = D().book, spent = NB.Total(NB.In(b, NB.Ym(n)), false), rest = b.budget - spent;
+      s += '<div class="card"><div class="row" data-go="ledger"><div class="txt"><div class="t">오늘 ' + NB.Won(NB.Total(b.txs.filter(t => t.date === today), false)) + '</div><div class="s">이번 달 ' + NB.Won(spent) + (b.budget > 0 ? (rest >= 0 ? ', 예산 ' + NB.Won(rest) + ' 남음' : ', 예산 ' + NB.Won(-rest) + ' 넘음') : '') + '</div></div><span class="chev">›</span></div></div>';
+    }
+
+    // 앞으로 7일
+    s += secHead('앞으로 7일', 0, '<button class="more" data-go="calendar">캘린더</button>'); let up = '';
+    for (let i = 1; i <= 7; i++) {
+      const d = NB.addDays(NB.dayOf(n), i), k = NB.D(d), ho = NB.Holiday(d), es = NB.On(D(), d).filter(e => e.repeat !== 'daily' && e.repeat !== 'weekday'), ts = D().todos.filter(t => !t.doneAt && t.date === k);
+      if (!es.length && !ts.length && !ho) continue;
+      up += '<div class="day-h' + (ho ? ' holi' : '') + '">' + (i === 1 ? '내일, ' : '') + (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + NB.Kday(d) + (ho ? ', ' + esc(ho) : '') + '</div>' +
+        es.map(e => '<div class="row slim" data-up="events|' + esc(e.id) + '|' + k + '"><span class="when">' + NB.Clock12(e.time) + '</span><div class="txt"><div class="t">' + esc(e.title) + '</div></div></div>').join('') +
+        ts.map(t => '<div class="row slim" data-up="todos|' + esc(t.id) + '|' + k + '"><span class="when">할 일</span><div class="txt"><div class="t">' + esc(t.title) + '</div></div></div>').join('');
+    }
+    return s + (up ? '<div class="card" style="padding:4px 0 6px">' + up + '</div>' : quiet('예정된 일정이 없습니다'));
+  }
+
+  // ---- 한 줄 빠른 입력 ----
+  const KINDS = [['todo', '할 일'], ['event', '일정'], ['out', '지출'], ['in', '수입']];
+  function drawQuick(msg) {
+    const v = $('#qv'); if (!v) return;
+    if (!draft.text.trim()) { v.innerHTML = ''; return; }
+    const q = Quick.Parse(draft.text, now(), D().book, draft.force);
+    v.innerHTML = '<div class="seg">' + KINDS.map(([k, n]) => '<button data-kind="' + k + '" class="' + (k === q.kind ? 'on' : '') + '">' + n + '</button>').join('') + '</div><p' + (msg ? ' class="err"' : '') + '>' + esc(msg || q.error || Quick.Describe(q, now())) + '</p>';
+  }
+  function addQuick() {
+    const i = $('#quick'); if (!draft.text.trim()) { i.focus(); return; }
+    const q = Quick.Parse(draft.text, now(), D().book, draft.force);
+    if (q.error) { drawQuick(q.error); i.focus(); return; }
+    if (Store.locked() && (q.kind === 'out' || q.kind === 'in')) return askUnlock('가계부에 넣으려면 비밀번호가 필요합니다', addQuick);
+    const msg = Quick.Describe(q, now()), had = document.activeElement === i;
+    draft.text = ''; draft.force = null; remove(msg, () => Quick.Put(D(), q));
+    if (had && $('#quick')) $('#quick').focus();
+  }
+  function askUnlock(why, then) {
+    const s = openSheet('<h2>비밀번호</h2><p class="note">' + esc(why) + '</p><div class="field"><input class="in" id="up" type="password" aria-label="비밀번호" autocomplete="off" enterkeyhint="go"></div><div class="err"></div><div class="foot"><button class="btn outline" id="no">취소</button><button class="btn primary" id="ok">열기</button></div>');
+    const run = async () => { const b = s.querySelector('#ok'); b.disabled = true; const e = await tryUnlock(s.querySelector('#up').value, false); b.disabled = false; if (e) return err(e, '#up'); closeSheet(); then(); };
+    s.querySelector('#no').onclick = closeSheet; s.querySelector('#ok').onclick = run; s.querySelector('#up').onkeydown = e => { if (e.key === 'Enter') run(); };
+    s.querySelector('#up').focus();
+  }
+
+  // ---- 끌어서 순서 바꾸기 (손잡이를 잡았을 때만) ----
+  function startDrag(ev, row) {
+    if (row.classList.contains('drag')) return;
+    ev.preventDefault(); const box = row.parentElement, id = ev.pointerId; let y0 = ev.clientY, moved = false;
+    row.classList.add('drag'); try { row.setPointerCapture(id); } catch (e) { }
+    const move = e => {
+      if (e.pointerId !== id) return; let dy = e.clientY - y0;
+      for (const [sib, up] of [[row.previousElementSibling, true], [row.nextElementSibling, false]]) {
+        if (!sib || (up ? dy > -sib.offsetHeight / 2 : dy < sib.offsetHeight / 2)) continue;
+        const h = sib.offsetHeight; box.insertBefore(row, up ? sib : sib.nextElementSibling); y0 += up ? -h : h; dy = e.clientY - y0; moved = true; break;
+      }
+      row.style.transform = 'translateY(' + dy + 'px)';
+    };
+    const end = e => {
+      if (e.pointerId !== id) return; for (const n of ['pointermove', 'pointerup', 'pointercancel']) document.removeEventListener(n, { pointermove: move }[n] || end);
+      row.classList.remove('drag'); row.style.transform = ''; if (!moved) return;
+      const vis = NB.TodayItems(D(), now()).filter(i => !i.done && i.key !== row.dataset.key).map(i => i.key), nx = row.nextElementSibling, pv = row.previousElementSibling;
+      NB.Move(D(), now(), row.dataset.key, nx ? vis.indexOf(nx.dataset.key) : vis.indexOf(pv.dataset.key) + 1); changed();
+    };
+    document.addEventListener('pointermove', move); document.addEventListener('pointerup', end); document.addEventListener('pointercancel', end);
   }
   function toggleItem(key) {
     const n = now(), today = NB.D(n), it = NB.TodayItems(D(), n).find(i => i.key === key); if (!it) return;
@@ -154,18 +260,15 @@
     else it.todo.doneAt = it.todo.doneAt ? '' : NB.Stamp(n);
     changed();
   }
-  function addTodo(title, date) {
-    title = (title || '').trim(); if (!title) return false;
-    D().todos.push(NB.Todo({ id: NB.NewId(), title: title.slice(0, 200), date: date || NB.D(now()) })); changed(); return true;
-  }
-
   // ---- 할 일 시트 ----
   function todoSheet(t) {
-    const s = openSheet('<h2>할 일</h2><div class="field"><label>제목</label><input class="in" id="tt" maxlength="200" value="' + esc(t.title) + '"></div>' +
+    const isNew = !t; t = t || NB.Todo({ date: NB.D(now()) });
+    const s = openSheet('<h2>' + (isNew ? '새 할 일' : '할 일') + '</h2><div class="field"><label>제목</label><input class="in" id="tt" maxlength="200" value="' + esc(t.title) + '"></div>' +
       '<div class="field"><label>날짜 (이날부터 오늘 목록에 나옵니다)</label><input class="in" id="td" type="date" value="' + esc(t.date) + '"></div><div class="err"></div>' +
-      '<div class="foot"><button class="btn danger" id="del">지우기</button><button class="btn primary" id="ok">저장</button></div>');
-    s.querySelector('#ok').onclick = () => { const v = val('#tt'); if (!v) return err('제목을 적어 주세요', '#tt'); t.title = v; t.date = val('#td') || t.date; closeSheet(); changed(); };
-    s.querySelector('#del').onclick = () => { closeSheet(); remove('할 일을 지웠습니다', () => { D().todos = D().todos.filter(x => x !== t); }); };
+      '<div class="foot">' + (isNew ? '<button class="btn outline" id="del">취소</button>' : '<button class="btn danger" id="del">지우기</button>') + '<button class="btn primary" id="ok">저장</button></div>');
+    if (isNew) setTimeout(() => s.querySelector('#tt').focus(), 250);
+    s.querySelector('#ok').onclick = () => { const v = val('#tt'); if (!v) return err('제목을 적어 주세요', '#tt'); t.title = v; t.date = val('#td') || t.date; if (isNew) { t.id = NB.NewId(); D().todos.push(t); } closeSheet(); changed(); };
+    s.querySelector('#del').onclick = () => { closeSheet(); if (!isNew) remove('할 일을 지웠습니다', () => { D().todos = D().todos.filter(x => x !== t); }); };
   }
 
   // ---- 일정 시트 ----
@@ -281,7 +384,8 @@
     s += '<div class="sec">' + md(calSel) + (h ? ' <span class="holi">' + esc(h) + '</span>' : '') + '</div><div class="card">';
     if (!evs.length && !tds.length) s += '<div class="empty">일정이 없습니다</div>';
     for (const e of evs) s += '<div class="row' + (e.doneDates.includes(sel) ? ' done' : '') + '" data-ev="' + esc(e.id) + '"><div class="txt"><div class="t">' + esc(e.title) + '</div><div class="s">' + NB.Clock12(e.time) + (e.repeat !== 'none' ? ' · ' + REPEATS.find(r => r[0] === e.repeat)[1] : '') + (e.memo ? ' · ' + esc(e.memo.split('\n')[0]) : '') + '</div></div></div>';
-    for (const t of tds) s += '<div class="row' + (t.doneAt ? ' done' : '') + '" data-todo="' + esc(t.id) + '"><span class="check' + (t.doneAt ? ' on' : '') + '"></span><div class="txt"><div class="t">' + esc(t.title) + '</div><div class="s">할 일</div></div></div>';
+    for (const t of tds) s += '<div class="row' + (t.doneAt ? ' done' : '') + '" data-todo="' + esc(t.id) + '"><span class="check' + (t.doneAt ? ' on' : '') + '"></span><div class="txt"><div class="t">' + esc(t.title) + '</div><div class="s">할 일</div></div><button class="more-btn" data-etodo="' + esc(t.id) + '" aria-label="고치기">⋯</button></div>';
+    if (!Store.locked()) { const tx = D().book.txs.filter(t => t.date === sel), out = NB.Total(tx, false), inc = NB.Total(tx, true); if (tx.length) s += '<div class="row" data-money="' + sel + '"><div class="txt"><div class="t">' + (out || !inc ? '쓴 돈' : '들어온 돈') + '</div></div><span class="r money' + (out || !inc ? '' : ' in') + '">' + NB.Won(out || !inc ? out : inc) + '</span><span class="chev">›</span></div>'; }
     s += '</div><button class="fab" id="addEv">+ 일정</button>';
     return s;
   }
@@ -311,7 +415,9 @@
   function pLedger() {
     if (Store.locked()) return lockPage('가계부');
     const b = D().book, n = now(), ym = NB.Ym(ledMonth), txs = NB.In(b, ym), out = NB.Total(txs, false), inc = NB.Total(txs, true), cur = ym === NB.Ym(n);
-    let s = '<div class="month"><button class="icon" id="prevL" aria-label="지난달">‹</button><b>' + ledMonth.getFullYear() + '년 ' + (ledMonth.getMonth() + 1) + '월</b><button class="icon" id="nextL" aria-label="다음 달">›</button></div>';
+    let s = '<div class="seg" style="margin-bottom:12px"><button id="byMonth" class="' + (ledYear ? '' : 'on') + '">월별</button><button id="byYear" class="' + (ledYear ? 'on' : '') + '">연간</button></div>';
+    if (ledYear) return s + yearView(b);
+    s += '<div class="month"><button class="icon" id="prevL" aria-label="지난달">‹</button><b>' + ledMonth.getFullYear() + '년 ' + (ledMonth.getMonth() + 1) + '월</b><button class="icon" id="nextL" aria-label="다음 달">›</button></div>';
     s += '<div class="card sum"><div class="s" style="color:var(--sub);font-size:14px">쓴 돈</div><div class="big">' + NB.Won(out) + '</div>';
     if (b.budget > 0) {
       const p = Math.min(100, out / b.budget * 100), rest = b.budget - out;
@@ -321,13 +427,13 @@
     const prev = NB.PrevSpent(b, ledMonth, n);
     if (prev >= 0) { const diff = out - prev; s += '<div class="line"><span>' + (cur ? '지난달 같은 날보다' : '지난달보다') + '</span><span>' + (diff === 0 ? '같음' : NB.Won(Math.abs(diff)) + (diff > 0 ? ' 더 씀' : ' 덜 씀')) + '</span></div>'; }
     if (cur) { const fl = NB.FixedLeft(b, n); if (fl > 0) s += '<div class="line"><span>이번 달 남은 고정 지출</span><span>' + NB.Won(fl) + '</span></div>'; }
-    s += '</div>';
+    s += '</div><button class="btn outline wide" id="budget">예산과 분류 고치기</button>';
     const cats = NB.ByCat(txs, false);
     if (cats.length) {
       const top = cats[0].amount;
       s += '<div class="sec">분류별 지출</div><div class="card" style="padding:6px 0">' + cats.map(c => { const cb = b.catBudget[c.name] || 0; return '<div class="catrow"><span class="nm">' + esc(c.name || '기타') + '</span><span class="meter"><i class="' + (cb && c.amount > cb ? 'over' : '') + '" style="width:' + (c.amount / top * 100).toFixed(1) + '%"></i></span><span class="v">' + NB.Won(c.amount) + '</span></div>'; }).join('') + '</div>';
     }
-    s += '<div class="sec">기록 ' + txs.length + '건</div>';
+    s += fixedView(b, n, ym, cur) + '<div class="sec">기록 ' + txs.length + '건</div>';
     if (!txs.length) s += '<div class="card"><div class="empty">이 달 기록이 없습니다</div></div>';
     const days = [...new Set(txs.map(t => t.date))].sort().reverse();
     for (const d of days) {
@@ -341,10 +447,10 @@
     const b = D().book, isNew = !t; t = t || NB.Tx({ date: NB.D(NB.Ym(ledMonth) === NB.Ym(now()) ? now() : ledMonth) });
     let income = t.income, cat = t.cat;
     const chips = () => (income ? b.inCats : b.outCats).map(c => '<button data-cat="' + esc(c) + '" class="' + (c === cat ? 'on' : '') + '">' + esc(c) + '</button>').join('');
-    const s = openSheet('<h2>' + (isNew ? '새 기록' : '기록') + '</h2><div class="field"><div class="seg" id="io"><button data-i="0" class="' + (income ? '' : 'on') + '">지출</button><button data-i="1" class="' + (income ? 'on' : '') + '">수입</button></div></div>' +
+    const s = openSheet('<h2>' + (isNew ? '새 기록' : t.fixedId ? '고정비 기록' : '기록') + '</h2><div class="field"><div class="seg" id="io"><button data-i="0" class="' + (income ? '' : 'on') + '">지출</button><button data-i="1" class="' + (income ? 'on' : '') + '">수입</button></div></div>' +
       '<div class="field"><label>금액</label><input class="in amount" id="xa" inputmode="numeric" placeholder="9000 또는 1만 5천" value="' + (t.amount ? t.amount.toLocaleString('en-US') : '') + '"></div>' +
       '<div class="field"><label>분류</label><div class="chips" id="xc">' + chips() + '</div></div>' +
-      '<div class="two"><div class="field"><label>날짜</label><input class="in" id="xd" type="date" value="' + esc(t.date) + '"></div><div class="field"><label>내용</label><input class="in" id="xm" maxlength="100" value="' + esc(t.memo) + '"></div></div><div class="err"></div>' +
+      '<div class="two"><div class="field"><label>날짜</label><input class="in" id="xd" type="date" value="' + esc(t.date) + '"></div><div class="field"><label>내용</label><input class="in" id="xm" maxlength="100" value="' + esc(t.memo) + '"></div></div>' + (isNew ? '<label class="tick"><input type="checkbox" id="rep"><span></span></label>' : '') + '<div class="err"></div>' +
       '<div class="foot">' + (isNew ? '<button class="btn outline" id="cancel">취소</button>' : '<button class="btn danger" id="del">지우기</button>') + '<button class="btn primary" id="ok">저장</button></div>');
     const bindChips = () => s.querySelectorAll('#xc button').forEach(x => x.onclick = () => { cat = x.dataset.cat; s.querySelectorAll('#xc button').forEach(y => y.classList.toggle('on', y === x)); });
     bindChips();
@@ -352,46 +458,154 @@
       income = x.dataset.i === '1'; s.querySelectorAll('#io button').forEach(y => y.classList.toggle('on', y === x));
       if (!(income ? b.inCats : b.outCats).includes(cat)) cat = ''; s.querySelector('#xc').innerHTML = chips(); bindChips();
     });
+    const rep = s.querySelector('#rep'), say = () => { const d = NB.TryDate(val('#xd')); rep.nextElementSibling.textContent = '매달 ' + (d ? d.getDate() : '') + '일에 자동으로 기록 (고정비)'; };
+    if (rep) { say(); s.querySelector('#xd').onchange = say; }
     s.querySelector('#ok').onclick = () => {
-      const a = NB.ParseMoney(val('#xa')), d = val('#xd');
+      if (Store.locked()) return err('그사이 가계부가 잠겼습니다. 닫고 비밀번호를 넣은 뒤 다시 적어 주세요');
+      const b = D().book, a = NB.ParseMoney(val('#xa')), d = val('#xd');
       if (a == null) return err('금액을 9000 이나 1만 5천처럼 적어 주세요', '#xa');
       if (!NB.TryDate(d)) return err('날짜를 골라 주세요', '#xd');
+      if (rep && rep.checked) {
+        // 고른 날짜의 달부터 매달. 앞날이면 그날이 되었을 때 기록된다
+        const nm = val('#xm'), d0 = NB.TryDate(d); if (!nm) return err('매달 기록할 이름을 내용 칸에 적어 주세요. 예: 월세', '#xm');
+        b.fixeds.push(NB.Fixed({ id: NB.NewId(), title: nm, cat: cat || '기타', income, amount: a, day: d0.getDate(), last: NB.Ym(new Date(d0.getFullYear(), d0.getMonth() - 1, 1)) }));
+        NB.RunFixed(b, now()); closeSheet(); changed(); toast('고정비로 등록했습니다. 매달 ' + d0.getDate() + '일에 저절로 기록됩니다'); return;
+      }
       Object.assign(t, { income, amount: a, cat: cat || '기타', date: d, memo: val('#xm') });
       if (isNew) { t.id = NB.NewId(); b.txs.push(t); }
       closeSheet(); changed(); toast((income ? '수입 ' : '지출 ') + NB.Won(a) + ' 기록했습니다');
     };
     const c = s.querySelector('#cancel'); if (c) c.onclick = closeSheet;
-    const del = s.querySelector('#del'); if (del) del.onclick = () => { closeSheet(); remove('기록을 지웠습니다', () => { b.txs = b.txs.filter(x => x !== t); }); };
+    const del = s.querySelector('#del'); if (del) del.onclick = () => { closeSheet(); if (Store.locked()) return; remove('기록을 지웠습니다', () => { const b = D().book; b.txs = b.txs.filter(x => x !== t); }); };
     if (isNew) setTimeout(() => s.querySelector('#xa').focus(), 250);
+  }
+
+  // 매달 고정비: 이번 달에 기록됐는지, 아직인지
+  function fixedView(b, n, ym, cur) {
+    const l = b.fixeds.slice().sort((x, y) => x.income - y.income || x.day - y.day); let s = '<div class="sec">매달 고정비<button class="more" id="addFixed">추가</button></div><div class="card">';
+    if (!l.length) return s + '<div class="empty">월세, 통신비, 구독료를 날짜와 함께 등록하면<br>매달 저절로 기록됩니다</div></div>';
+    s += '<div class="row slim"><div class="txt s">한 달 합계</div><span class="r">' + NB.Won(l.filter(f => !f.income).reduce((a, f) => a + f.amount, 0)) + '</span></div>';
+    for (const f of l) {
+      const st = b.txs.some(t => t.id === 'f' + f.id + ym.replace('-', '')) ? ', 기록됨' : cur && f.last < ym ? ', 예정' : '';
+      s += '<div class="row" data-fixed="' + esc(f.id) + '"><div class="txt"><div class="t">' + esc(f.title) + '</div><div class="s">매달 ' + f.day + '일' + st + '</div></div><span class="r money' + (f.income ? ' in' : '') + '">' + (f.income ? '+' : '') + NB.Won(f.amount) + '</span></div>';
+    }
+    return s + '</div>';
+  }
+  const LOCKED = '그사이 가계부가 잠겼습니다. 닫고 비밀번호를 넣은 뒤 다시 적어 주세요';
+  function fixedSheet(f) {
+    const isNew = !f, n = now(), b0 = D().book; f = f || NB.Fixed({ cat: b0.outCats.includes('주거·통신') ? '주거·통신' : b0.outCats[0], day: 0 }); let income = f.income;
+    const cats = () => { const l = (income ? b0.inCats : b0.outCats).slice(); if (income === f.income && f.cat && !l.includes(f.cat)) l.push(f.cat); return opt(l.map(c => [c, c]), income === f.income ? f.cat : l[0]); };
+    const s = openSheet('<h2>' + (isNew ? '고정비 추가' : '고정비 수정') + '</h2><div class="field"><div class="seg" id="io"><button data-i="0" class="' + (income ? '' : 'on') + '">지출</button><button data-i="1" class="' + (income ? 'on' : '') + '">수입</button></div></div>' +
+      '<div class="field"><label>이름</label><input class="in" id="fn" maxlength="60" placeholder="예: 월세, 넷플릭스" value="' + esc(f.title) + '"></div>' +
+      '<div class="two"><div class="field"><label>금액</label><input class="in" id="fa" placeholder="예: 50만" value="' + (f.amount ? f.amount.toLocaleString('en-US') : '') + '"></div><div class="field"><label>매달 며칠</label><input class="in" id="fd" type="number" inputmode="numeric" min="1" max="31" placeholder="1~31" value="' + (f.day || '') + '"></div></div>' +
+      '<div class="field"><label>분류</label><select class="in" id="fc">' + cats() + '</select></div>' + (isNew ? '<label class="tick"><input type="checkbox" id="fm" checked><span>' + (n.getMonth() + 1) + '월 것도 기록하기</span></label>' : '<p class="note">바꾼 내용은 다음 기록부터 적용됩니다</p>') + '<div class="err"></div>' +
+      '<div class="foot"><button class="btn ' + (isNew ? 'outline' : 'danger') + '" id="del">' + (isNew ? '취소' : '지우기') + '</button><button class="btn primary" id="ok">' + (isNew ? '추가' : '저장') + '</button></div>');
+    s.querySelectorAll('#io button').forEach(x => x.onclick = () => { income = x.dataset.i === '1'; s.querySelectorAll('#io button').forEach(y => y.classList.toggle('on', y === x)); s.querySelector('#fc').innerHTML = cats(); });
+    s.querySelector('#ok').onclick = () => {
+      if (Store.locked()) return err(LOCKED);
+      const nm = val('#fn'), a = NB.ParseMoney(val('#fa')), d = +val('#fd'), b = D().book;
+      if (!nm) return err('이름을 적어 주세요', '#fn'); if (a == null) return err('금액을 50000 이나 5만처럼 적어 주세요', '#fa'); if (!(Number.isInteger(d) && d >= 1 && d <= 31)) return err('날짜를 1에서 31 사이 숫자로 적어 주세요', '#fd');
+      Object.assign(f, { title: nm, amount: a, day: d, income, cat: val('#fc') });
+      if (isNew) { f.id = NB.NewId(); f.last = NB.Ym(s.querySelector('#fm').checked ? new Date(n.getFullYear(), n.getMonth() - 1, 1) : n); b.fixeds.push(f); }
+      NB.RunFixed(b, now()); closeSheet(); changed(); toast(isNew ? '고정비로 등록했습니다. 매달 ' + d + '일에 저절로 기록됩니다' : '고쳤습니다');
+    };
+    s.querySelector('#del').onclick = () => { closeSheet(); if (!isNew && !Store.locked()) remove('고정비를 지웠습니다. 이미 기록된 것은 남아 있습니다', () => { const b = D().book; b.fixeds = b.fixeds.filter(x => x !== f); }); };
+    if (isNew) setTimeout(() => s.querySelector('#fn').focus(), 250);
+  }
+  function budgetSheet() {
+    const b0 = D().book, line = (c, inc) => '<div class="catedit" data-old="' + esc(c) + '"><input class="in cn" maxlength="12" aria-label="분류 이름" placeholder="분류 이름" value="' + esc(c) + '">' + (inc ? '' : '<input class="in cm" aria-label="분류 예산" placeholder="예산 없음" value="' + (b0.catBudget[c] > 0 ? b0.catBudget[c].toLocaleString('en-US') : '') + '">') + '<button class="more-btn" data-rm aria-label="분류 빼기">×</button></div>';
+    const s = openSheet('<h2>예산과 분류</h2><div class="field"><label>한 달 전체 예산</label><input class="in" id="bt" placeholder="비우면 예산 없음, 예: 80만" value="' + (b0.budget > 0 ? b0.budget.toLocaleString('en-US') : '') + '"></div>' +
+      '<div class="field"><label>지출 분류와 분류별 예산</label><div id="co">' + b0.outCats.map(c => line(c, false)).join('') + '</div><button class="btn ghost" data-addc="co">+ 지출 분류</button></div>' +
+      '<div class="field"><label>수입 분류</label><div id="ci">' + b0.inCats.map(c => line(c, true)).join('') + '</div><button class="btn ghost" data-addc="ci">+ 수입 분류</button></div>' +
+      '<div class="stick"><div class="err"></div><div class="foot"><button class="btn outline" id="no">취소</button><button class="btn primary" id="ok">저장</button></div></div>', true);
+    s.onclick = ev => {
+      const r = ev.target.closest('[data-rm]'), a = ev.target.closest('[data-addc]'); if (r) r.closest('.catedit').remove();
+      if (a) { const h = s.querySelector('#' + a.dataset.addc); h.insertAdjacentHTML('beforeend', line('', a.dataset.addc === 'ci')); h.lastElementChild.querySelector('.cn').focus(); }
+    };
+    const shut = () => { s.onclick = null; closeSheet(); };
+    s.querySelector('#no').onclick = shut;
+    s.querySelector('#ok').onclick = () => {
+      if (Store.locked()) return err(LOCKED);
+      const bad = (m, e) => { err(m); if (e) e.focus(); }, money = e => { const v = e.value.trim(); return v === '' || v === '0' ? 0 : NB.ParseMoney(v); }, b = D().book;
+      const tot = money(s.querySelector('#bt')); if (tot == null) return bad('전체 예산을 80만처럼 적어 주세요', s.querySelector('#bt'));
+      const cb = {}, res = [];
+      for (const [id, inc] of [['#co', false], ['#ci', true]]) {
+        const seen = [], map = {};
+        for (const r of s.querySelectorAll(id + ' .catedit')) {
+          const e = r.querySelector('.cn'), nm = e.value.trim(), m = inc ? null : r.querySelector('.cm');
+          if (!nm) return bad('분류 이름이 비어 있습니다', e); if (seen.includes(nm)) return bad("'" + nm + "' 분류가 두 개입니다", e); seen.push(nm);
+          if (m) { const w = money(m); if (w == null) return bad(nm + ' 예산을 30만처럼 적어 주세요', m); if (w > 0) cb[nm] = w; }
+          if (r.dataset.old && r.dataset.old !== nm) map[r.dataset.old] = nm;
+        }
+        if (!seen.length) return bad('분류가 하나는 있어야 합니다'); res.push([inc, seen, map]);
+      }
+      // 이름을 바꾸면 지난 기록의 분류도 같이 바꾼다
+      for (const [inc, , map] of res) for (const x of b.txs.concat(b.fixeds)) if (x.income === inc && Object.hasOwn(map, x.cat)) x.cat = map[x.cat];
+      Object.assign(b, { budget: tot, catBudget: cb, outCats: res[0][1], inCats: res[1][1] }); shut(); changed(); toast('저장했습니다');
+    };
+  }
+  function yearView(b) {
+    const y = ledMonth.getFullYear(), txs = NB.In(b, y + '-'), out = NB.Total(txs, false), inc = NB.Total(txs, true), cats = NB.ByCat(txs, false);
+    let s = '<div class="month"><button class="icon" id="prevY" aria-label="지난해">‹</button><b>' + y + '년</b><button class="icon" id="nextY" aria-label="다음 해">›</button></div>' +
+      '<div class="card sum"><div class="s" style="color:var(--sub);font-size:14px">쓴 돈</div><div class="big">' + NB.Won(out) + '</div><div class="line"><span>들어온 돈</span><span class="money in">' + NB.Won(inc) + '</span></div></div><div class="card">';
+    const ms = Array.from({ length: 12 }, (_, i) => NB.In(b, y + '-' + NB.pad(i + 1))), top = Math.max(1, ...ms.map(l => NB.Total(l, false)));
+    ms.forEach((l, i) => { const o = NB.Total(l, false), n = NB.Total(l, true); s += '<div class="row slim" data-month="' + i + '"><span class="mn">' + (i + 1) + '월</span><span class="meter"><i style="width:' + (o / top * 100).toFixed(1) + '%"></i></span><span class="mv">' + (o || n ? NB.Won(o) : '-') + (n ? '<br><small class="money in">+' + NB.Won(n) + '</small>' : '') + '</span></div>'; });
+    s += '</div>';
+    if (cats.length) s += '<div class="sec">분류별 지출</div><div class="card" style="padding:6px 0">' + cats.map(c => '<div class="catrow"><span class="nm">' + esc(c.name || '기타') + '</span><span class="meter"><i style="width:' + (c.amount / cats[0].amount * 100).toFixed(1) + '%"></i></span><span class="v">' + NB.Won(c.amount) + '</span></div>').join('') + '</div>';
+    return s;
   }
 
   // ---- 메모 ----
   function pMemo() {
     if (Store.memoLocked()) return lockPage('메모');
-    const all = D().memos.filter(m => m.text.trim() !== ''), list = NB.FindMemos(all, memoQ);
-    let s = '<div class="add"><input class="in" id="memoQ" type="search" placeholder="메모 찾기" value="' + esc(memoQ) + '"></div><div class="card">';
+    let s = '<div class="seg" style="margin-bottom:12px">' + [['all', '메모'], ['office', '회사'], ['home', '집']].map(([k, n]) => '<button data-mtab="' + k + '" class="' + (k === memoTab ? 'on' : '') + '">' + n + '</button>').join('') + '</div>';
+    if (PADS[memoTab]) {
+      const m = D().memos.find(x => x.id === PADS[memoTab][0]);
+      return s + '<div class="card padbox"><textarea id="pad" maxlength="100000" aria-label="' + PADS[memoTab][1] + ' 메모장" placeholder="' + PADS[memoTab][1] + ' 메모를 적으세요">' + esc(m ? m.text : '') + '</textarea></div><div class="padfoot"><span>PC 바탕화면 메모장의 ' + PADS[memoTab][1] + ' 탭과 같은 글입니다</span><button class="btn ghost" id="padTodo">할 일로</button></div>';
+    }
+    // 메모장 두 개는 탭에 있으니 찾을 때만 목록에 같이 보인다
+    const all = D().memos.filter(m => m.text.trim() !== '' && (memoQ.trim() || !PAD_IDS.includes(m.id))), list = NB.FindMemos(all, memoQ);
+    s += '<div class="add"><input class="in" id="memoQ" type="search" placeholder="메모 찾기" value="' + esc(memoQ) + '"></div><div class="card">';
     if (!list.length) s += '<div class="empty">' + (memoQ ? '찾는 메모가 없습니다' : '메모가 없습니다') + '</div>';
-    s += list.map(m => '<div class="row" data-memo="' + esc(m.id) + '"><div class="txt"><div class="t">' + (m.pinned ? '<span class="pin">고정</span>' : '') + esc(NB.MemoTitle(m)) + '</div><div class="s">' + esc((m.updated || '').slice(5, 16)) + '  ' + esc(NB.Snippet(m, memoQ)) + '</div></div></div>').join('');
+    s += list.map(m => { const pi = PAD_IDS.indexOf(m.id); return '<div class="row" data-memo="' + esc(m.id) + '"><div class="txt"><div class="t">' + (pi >= 0 ? '<span class="pin">' + ['회사', '집'][pi] + '</span>' : m.pinned ? '<span class="pin">고정</span>' : '') + esc(NB.MemoTitle(m)) + '</div><div class="s">' + esc((m.updated || '').slice(5, 16)) + '  ' + esc(NB.Snippet(m, memoQ)) + '</div></div></div>'; }).join('');
     return s + '</div><button class="fab" id="addMemo">+ 메모</button>';
+  }
+  // 메모장에 적은 것을 저장한다. 적은 게 없으면 다른 기기에서 온 글을 덮지 않는다
+  function flushPad() {
+    clearTimeout(padTimer); const p = $('#pad'); if (!p || p.value === padBase || !PADS[memoTab] || Store.memoLocked()) return;
+    let m = D().memos.find(x => x.id === PADS[memoTab][0]); if (!m) { m = NB.Memo({ id: PADS[memoTab][0] }); D().memos.push(m); }
+    m.text = padBase = p.value; m.updated = NB.Stamp(now()); Store.changed();
+  }
+  function todoFromMemo(m) {
+    const lines = NB.TodoLines(m.text); if (!lines.length) { closeSheet(); return toast('할 일로 바꿀 내용이 없습니다'); }
+    const pad = PAD_IDS.includes(m.id), s = openSheet('<h2>할 일로 바꾸기</h2>' + (lines.length > 1 ? '<p class="note">한 줄이 할 일 하나가 됩니다</p>' : '') + '<div class="field">' + lines.map((l, i) => '<label class="tick"><input type="checkbox" class="ln" data-n="' + i + '" checked><span>' + esc(l) + '</span></label>').join('') + '</div>' +
+      '<div class="field"><label>언제 할 일인가요</label><input class="in" id="md" type="date" value="' + NB.D(now()) + '"></div>' + (pad ? '' : '<label class="tick"><input type="checkbox" id="mx"><span>바꾼 뒤 메모는 지우기</span></label>') + '<div class="err"></div><div class="foot"><button class="btn outline" id="no">취소</button><button class="btn primary" id="ok">바꾸기</button></div>');
+    s.querySelector('#no').onclick = closeSheet;
+    s.querySelector('#ok').onclick = () => {
+      const pick = [...s.querySelectorAll('.ln')].filter(c => c.checked).map(c => lines[+c.dataset.n]), d = val('#md'), x = s.querySelector('#mx'), del = !!x && x.checked;
+      if (!pick.length) return err('할 일로 바꿀 줄을 하나는 골라 주세요'); if (!NB.TryDate(d)) return err('날짜를 골라 주세요', '#md');
+      closeSheet(); remove((d === NB.D(now()) ? '오늘' : md(NB.TryDate(d))) + ' 할 일 ' + pick.length + '개를 만들었습니다', () => { for (const t of pick) D().todos.push(NB.Todo({ id: NB.NewId(), title: t, date: d })); if (del) D().memos = D().memos.filter(y => y.id !== m.id); });
+    };
   }
   function memoSheet(m) {
     const isNew = !m; m = m || NB.Memo({ id: NB.NewId() });
-    const s = openSheet('<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><button class="btn ghost" id="done" style="padding-left:0">완료</button><span style="flex:1"></span><button class="btn outline" id="pin">' + (m.pinned ? '고정 풀기' : '고정') + '</button>' + (isNew ? '' : '<button class="btn danger" id="del">지우기</button>') + '</div><textarea class="memo-edit" id="mt" placeholder="메모를 적어 주세요">' + esc(m.text) + '</textarea>', true);
-    const ta = s.querySelector('#mt'); let timer = 0, added = !isNew;
+    const s = openSheet('<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><button class="btn ghost" id="done" style="padding-left:0">완료</button><span style="flex:1"></span><button class="btn outline" id="toTodo">할 일로</button><button class="btn outline" id="pin">' + (m.pinned ? '고정 풀기' : '고정') + '</button>' + (isNew ? '' : '<button class="btn danger" id="del">지우기</button>') + '</div><textarea class="memo-edit" id="mt" placeholder="메모를 적어 주세요">' + esc(m.text) + '</textarea>', true);
+    const ta = s.querySelector('#mt'); let timer = 0, base = ta.value; const added = () => D().memos.includes(m);
     const flush = () => {
-      clearTimeout(timer); if (ta.value === m.text) return;
-      m.text = ta.value; m.updated = NB.Stamp(now());
-      if (!added && m.text.trim() !== '') { D().memos.push(m); added = true; }
+      clearTimeout(timer); if (ta.value === base || Store.memoLocked()) return;
+      m.text = base = ta.value; m.updated = NB.Stamp(now());
+      if (!added() && m.text.trim() !== '') D().memos.push(m);
       Store.changed();
     };
     ta.oninput = () => { clearTimeout(timer); timer = setTimeout(flush, 700); };
-    closeSheet.guard = () => { flush(); closeSheet.guard = null; };
+    closeSheet.guard = () => { flush(); closeSheet.guard = null; }; closeSheet.flush = flush;
     s.querySelector('#done').onclick = () => {
       flush(); closeSheet.guard = null;
-      if (added && m.text.trim() === '') { D().memos = D().memos.filter(x => x !== m); Store.changed(); }      // 비운 메모는 지운다
+      if (added() && m.text.trim() === '') { D().memos = D().memos.filter(x => x !== m); Store.changed(); }      // 비운 메모는 지운다
       closeSheet();
     };
-    s.querySelector('#pin').onclick = () => { flush(); m.pinned = !m.pinned; if (!added) { D().memos.push(m); added = true; } m.updated = m.updated || NB.Stamp(now()); Store.changed(); s.querySelector('#pin').textContent = m.pinned ? '고정 풀기' : '고정'; };
+    s.querySelector('#pin').onclick = () => { flush(); m.pinned = !m.pinned; if (!added()) D().memos.push(m); m.updated = m.updated || NB.Stamp(now()); Store.changed(); s.querySelector('#pin').textContent = m.pinned ? '고정 풀기' : '고정'; };
+    s.querySelector('#toTodo').onclick = () => { flush(); closeSheet.guard = null; todoFromMemo(m); };
     const del = s.querySelector('#del'); if (del) del.onclick = () => { closeSheet.guard = null; closeSheet(); remove('메모를 지웠습니다', () => { D().memos = D().memos.filter(x => x !== m); }); };
     if (isNew) setTimeout(() => ta.focus(), 250);
   }
@@ -400,6 +614,15 @@
   main.addEventListener('click', ev => {
     const el = ev.target.closest('button, .row, [data-day]'); if (!el) return;
     const ds = el.dataset;
+    if (sorting && ds.key) return;
+    if (ds.kind) { draft.force = ds.kind; drawQuick(); return; }
+    if (ds.go) return go(ds.go);
+    if (ds.up) { const [k, id, d] = ds.up.split('|'), x = D()[k].find(i => i.id === id); if (x) k === 'events' ? eventSheet(x, NB.TryDate(d)) : todoSheet(x); return; }
+    if (ds.etodo) { const t = D().todos.find(x => x.id === ds.etodo); if (t) todoSheet(t); return; }
+    if (ds.money) { const d = NB.TryDate(ds.money); ledMonth = new Date(d.getFullYear(), d.getMonth(), 1); ledYear = false; return go('ledger'); }
+    if (ds.fixed) { const f = D().book.fixeds.find(x => x.id === ds.fixed); if (f) fixedSheet(f); return; }
+    if (ds.month) { ledMonth = new Date(ledMonth.getFullYear(), +ds.month, 1); ledYear = false; window.scrollTo(0, 0); return render(); }
+    if (ds.mtab) { flushPad(); memoTab = ds.mtab; Store.put('nb.memoTab', memoTab); return render(); }
     if (ds.edit) {
       const it = NB.TodayItems(D(), now()).find(i => i.key === ds.edit); if (!it) return;
       if (it.kind === 'event') eventSheet(it.ev, now()); else if (it.kind === 'todo') todoSheet(it.todo);
@@ -414,9 +637,18 @@
     if (ds.ev) { const e = D().events.find(x => x.id === ds.ev); if (e) eventSheet(e, calSel); return; }
     if (ds.todo) { const t = D().todos.find(x => x.id === ds.todo); if (t) { t.doneAt = t.doneAt ? '' : NB.Stamp(now()); changed(); } return; }
     if (ds.tx) { const t = D().book.txs.find(x => x.id === ds.tx); if (t) txSheet(t); return; }
-    if (ds.memo) { const m = D().memos.find(x => x.id === ds.memo); if (m) memoSheet(m); return; }
+    if (ds.memo) { const m = D().memos.find(x => x.id === ds.memo); if (m && PAD_IDS.includes(m.id)) { memoTab = m.id === PAD_IDS[0] ? 'office' : 'home'; Store.put('nb.memoTab', memoTab); memoQ = ''; render(); } else if (m) memoSheet(m); return; }
     switch (el.id) {
-      case 'addTodo': { const i = $('#newTodo'); if (addTodo(i.value)) { toast('할 일을 넣었습니다'); setTimeout(() => $('#newTodo') && $('#newTodo').focus(), 0); } return; }
+      case 'addQ': return addQuick();
+      case 'newT': return todoSheet(null);
+      case 'sort': sorting = !sorting; return render();
+      case 'showDone': showDone = !showDone; return render();
+      case 'byMonth': ledYear = false; return render();
+      case 'byYear': ledYear = true; window.scrollTo(0, 0); return render();
+      case 'prevY': case 'nextY': ledMonth = new Date(ledMonth.getFullYear() + (el.id === 'nextY' ? 1 : -1), ledMonth.getMonth(), 1); return render();
+      case 'addFixed': return fixedSheet(null);
+      case 'budget': return budgetSheet();
+      case 'padTodo': { flushPad(); const m = D().memos.find(x => x.id === PADS[memoTab][0]); return m && m.text.trim() ? todoFromMemo(m) : toast('할 일로 바꿀 내용이 없습니다'); }
       case 'addEv': return eventSheet(null, page === 'calendar' ? calSel : now());
       case 'addGame': return gameSheet(null);
       case 'prevM': calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1); return render();
@@ -427,8 +659,13 @@
       case 'addMemo': return memoSheet(null);
     }
   });
-  main.addEventListener('keydown', ev => { if (ev.target.id === 'newTodo' && ev.key === 'Enter') { if (addTodo(ev.target.value)) { toast('할 일을 넣었습니다'); setTimeout(() => $('#newTodo') && $('#newTodo').focus(), 0); } } });
+  main.addEventListener('keydown', ev => { if (ev.target.id === 'quick' && ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); addQuick(); } });
+  // 종류 단추를 눌러도 자판이 내려가지 않게
+  main.addEventListener('pointerdown', ev => { if (ev.target.closest('[data-kind]')) ev.preventDefault(); const h = ev.target.closest('.grip'); if (h) startDrag(ev, h.closest('.row')); });
+  main.addEventListener('mousedown', ev => { if (ev.target.closest('[data-kind]')) ev.preventDefault(); });
   main.addEventListener('input', ev => {
+    if (ev.target.id === 'quick') { draft.text = ev.target.value; if (!draft.text.trim()) draft.force = null; drawQuick(); return; }
+    if (ev.target.id === 'pad') { clearTimeout(padTimer); padTimer = setTimeout(flushPad, 700); return; }
     if (ev.target.id === 'memoQ') { memoQ = ev.target.value; const pos = ev.target.selectionStart; render(); const q = $('#memoQ'); q.focus(); q.setSelectionRange(pos, pos); }
   });
   // 잠긴 화면은 그릴 때마다 단추를 다시 잇는다
@@ -452,18 +689,18 @@
     while (fired.length && fired[0] < NB.D(NB.addDays(n, -2))) fired.shift();
     Store.put('nb.fired', fired);
     const mm = NB.Stamp(n).slice(0, 16);
-    if (mm !== lastMinute) { lastMinute = mm; if ($('#sheetLayer').hidden && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) render(); }
+    if (mm !== lastMinute || dirty) { lastMinute = mm; if ($('#sheetLayer').hidden && !typing() && !sorting) render(); }
   }
   ['pointerdown', 'keydown'].forEach(e => addEventListener(e, () => { lastTouch = Date.now(); }, { passive: true }));
   // 알림 밖을 누르면 알림(되돌리기)을 바로 닫는다
   addEventListener('pointerdown', ev => { const t = $('#toast'); if (!t.hidden && !t.contains(ev.target)) { t.hidden = true; clearTimeout(toast.timer); undo = null; } }, { passive: true });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { hiddenAt = Date.now(); Store.saveNow(); Store.sync(); return; }
+    if (document.hidden) { hiddenAt = Date.now(); flushPad(); if (closeSheet.flush) closeSheet.flush(); Store.saveNow(); Store.sync(); return; }
     if (hiddenAt && Date.now() - hiddenAt > 60000 && D().vault && !Store.locked()) Store.lock().then(render);
     Store.sync(); tick();
   });
   addEventListener('online', () => Store.sync());
-  addEventListener('pagehide', () => { Store.saveNow(); });
+  addEventListener('pagehide', () => { flushPad(); Store.saveNow(); });
 
   // ---- 시작 ----
   Store.load();

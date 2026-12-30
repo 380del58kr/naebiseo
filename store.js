@@ -12,7 +12,7 @@ const Store = (() => {
     sess: get('nb.sess', null),          // { refresh, access, until }
     meta: get('nb.meta', { rev: 0, base: '' }),   // 지난번 온라인과 맞춘 번호와 내용
     status: { busy: false, at: get('nb.at', ''), error: '' },
-    onChange: () => {}, onAuthLost: () => {}, onStatus: () => {},
+    onChange: () => {}, onAuthLost: () => {}, onStatus: () => {}, beforeLock: () => {},
   };
   let key = null, lastPlain = null, saveTimer = 0, syncTimer = 0, again = false;
 
@@ -58,6 +58,7 @@ const Store = (() => {
   }
   async function lock() {
     if (!S.data.vault || !key) return;
+    S.beforeLock();
     await saveNow(); key.fill(0); key = null; lastPlain = null; blankSecret(S.data);
   }
 
@@ -132,8 +133,16 @@ const Store = (() => {
       const plain = NB.SecretText(r);
       if (opened && plain === NB.SecretText(t)) { r.vault.body = t.vault.body; lastPlain = plain; } else lastPlain = null;
     }
-    S.data = r;
+    S.data = adopt(d, r);
     if (locked()) blankSecret(S.data);
+  }
+
+  // 합친 뒤에도 같은 항목은 같은 물건으로 남긴다. 그래야 열어 둔 입력창이 옛 사본에 적어 내용을 잃는 일이 없다
+  function adopt(o, n) {
+    const rows = (a, b) => { const M = new Map(a.map(x => [x.id, x])); return b.map(x => { const p = M.get(x.id); if (!p) return x; if (x.tasks) x.tasks = rows(p.tasks, x.tasks); return Object.assign(p, x); }); };
+    for (const k of ['todos', 'events', 'games', 'memos']) n[k] = rows(o[k], n[k]);
+    n.book.txs = rows(o.book.txs, n.book.txs); n.book.fixeds = rows(o.book.fixeds, n.book.fixeds); n.book = Object.assign(o.book, n.book);
+    return n;
   }
 
   function status(p) { Object.assign(S.status, p); S.onStatus(S.status); }
@@ -154,6 +163,7 @@ const Store = (() => {
           await saveNow(); S.onChange(true);
         }
       } else if (r === 0 && S.meta.rev !== 0) { S.meta = { rev: 0, base: '' }; put('nb.meta', S.meta); }
+      if (!locked() && NB.RunFixed(S.data.book, new Date()) > 0) { await saveNow(); S.onChange(false); }      // 비밀번호가 없어도 고정비를 채운다
       const text = await fileText();
       if (!(S.meta.rev > 0 && same(text, S.meta.base))) {
         const n = await api('/rest/v1/rpc/save_doc', { p_body: text, p_rev: S.meta.rev, p_by: '폰' }, tk);
