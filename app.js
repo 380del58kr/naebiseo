@@ -65,15 +65,15 @@
   document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => go(b.dataset.page));
 
   function render() {
-    if (!Store.loggedIn()) { renderLogin(); return; }
+    if (!Store.loggedIn()) { renderLogin(); if (window.Cute3D) Cute3D.after(); return; }
     dirty = false; flushPad();
     $('#tabs').hidden = false;
     document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.page === page));
-    const names = { today: '오늘', homework: '숙제', calendar: '캘린더', ledger: '가계부', memo: '메모' };
+    const names = { today: '오늘', homework: '숙제', calendar: '캘린더', ledger: '가계부', memo: '메모', planner: '플래너' };
     titleEl.textContent = names[page] || '내비서';
     const y = window.scrollY;
-    clearTimeout(padTimer); main.innerHTML = ({ today: pToday, homework: pHomework, calendar: pCalendar, ledger: pLedger, memo: pMemo }[page] || pToday)();
-    window.scrollTo(0, y); drawQuick(); padBase = $('#pad') ? $('#pad').value : '';
+    clearTimeout(padTimer); main.innerHTML = ({ today: pToday, homework: pHomework, calendar: pCalendar, ledger: pLedger, memo: pMemo, planner: Planner.page }[page] || pToday)();
+    Planner.bind(main); window.scrollTo(0, y); if (window.Cute3D) Cute3D.after(); drawQuick(); padBase = $('#pad') ? $('#pad').value : '';
     showStatus(Store.status);
   }
 
@@ -101,11 +101,13 @@
       (D().vault ? '<div class="card"><div class="row"><div class="txt"><div class="t">가계부 비밀번호</div><div class="s">' + (Store.locked() ? '잠겨 있습니다' : '열려 있습니다. 5분 동안 안 쓰면 잠깁니다') + '</div></div>' + (Store.locked() ? '' : '<button class="btn outline" id="lockNow">잠그기</button>') + '</div></div>' : '') +
       '<div class="card"><div class="row"><div class="txt"><div class="t">일정 알림</div><div class="s">' + notifText() + '</div></div>' + (!Store.canPush() || Notification.permission === 'denied' ? '' : Store.pushOn() ? '<button class="btn outline" id="notifOff">끄기</button>' : '<button class="btn outline" id="notif">켜기</button>') + '</div>' + (Store.pushOn() ? '<div class="row"><div class="txt"><div class="s">1분 안에 이 폰으로 옵니다</div></div><button class="btn outline" id="notifTry">시험 알림</button></div>' +
         '<div class="row"><div class="txt"><div class="t">안 한 숙제 알림</div><div class="s">주간 숙제는 초기화 전날에</div></div><select class="in" id="hwAt" aria-label="안 한 숙제 알림 시각">' + hwTimes().map(h => '<option value="' + h + '"' + (h === D().settings.hwAlarm ? ' selected' : '') + '>' + (h ? NB.Clock12(h) : '끄기') + '</option>').join('') + '</select></div>' : '') + '<div class="err" id="notifErr"></div></div>' +
+      '<div class="field"><label>모양</label><div class="skin-pick" id="skin"><button data-skin="cute" class="sc' + (Planner.skin() === 'cute' ? ' on' : '') + '"><i></i><b>귀엽게</b><span>하늘과 블록 마을</span></button><button data-skin="classic" class="sk' + (Planner.skin() === 'classic' ? ' on' : '') + '"><i></i><b>기본</b><span>단정한 예전 모양</span></button></div></div>' +
       '<div class="field"><label>화면 모드</label><div class="seg" id="th">' + [['auto', '기기와 같게'], ['light', '밝게'], ['dark', '어둡게']].map(([k, n]) => '<button data-th="' + k + '" class="' + (k === theme ? 'on' : '') + '">' + n + '</button>').join('') + '</div></div>' +
       '<p class="note">가계부 비밀번호를 걸고 바꾸는 것과 엑셀로 내보내기는 PC 내비서에서 해 주세요.</p>' +
       '<div class="foot"><button class="btn danger" id="logout">로그아웃</button><span style="flex:1"></span><button class="btn primary" id="close">닫기</button></div>');
     s.querySelector('#close').onclick = closeSheet;
     s.querySelectorAll('#th button').forEach(b => b.onclick = () => { theme = b.dataset.th; Store.put('nb.theme', theme); applyTheme(); s.querySelectorAll('#th button').forEach(x => x.classList.toggle('on', x === b)); });
+    s.querySelectorAll('#skin button').forEach(b => b.onclick = () => { Planner.setSkin(b.dataset.skin); s.querySelectorAll('#skin button').forEach(x => x.classList.toggle('on', x === b)); });
     s.querySelector('#syncNow').onclick = () => Store.sync();
     s.querySelector('#pwChg').onclick = pwSheet;
     const ln = s.querySelector('#lockNow'); if (ln) ln.onclick = async () => { await Store.lock(); closeSheet(); toast('잠갔습니다'); };
@@ -211,7 +213,7 @@
     const shs = shOn(n).map(e => ({ sh: true, title: e.title, time: e.time, ev: e, done: false }));
     const evs = items.filter(i => i.kind === 'event').concat(shs).sort(byTime), todos = left.filter(i => i.kind === 'todo'), hws = left.filter(i => i.kind === 'hw');
     const parts = [['일정', left.length - todos.length - hws.length + shs.length], ['할 일', todos.length], ['숙제', hws.length]].filter(x => x[1]).map(x => x[0] + ' ' + x[1] + '개').join(', ');
-    let s = '<div class="head"><b>' + md(n) + '</b>' + (h ? ' <span class="holi">' + esc(h) + '</span>' : '') + '<br>' + (parts ? parts + ' 남음' : items.length ? '오늘 할 일을 모두 끝냈습니다' : '') + '</div>';
+    let s = Planner.todayTop() + '<div class="head"><b>' + md(n) + '</b>' + (h ? ' <span class="holi">' + esc(h) + '</span>' : '') + '<br>' + (parts ? parts + ' 남음' : items.length ? '오늘 할 일을 모두 끝냈습니다' : '') + '</div>';
     s += '<div class="add" style="margin-bottom:0"><input class="in" id="quick" aria-label="빠른 입력" placeholder="내일 3시 치과, 점심 9000" enterkeyhint="done" autocomplete="off" maxlength="200" value="' + esc(draft.text) + '"><button class="btn primary" id="addQ">추가</button></div><div id="qv" aria-live="polite"></div>';
     const dd = NB.Ddays(D().events, n).map(x => ({ ...x, w: 'me' })).concat(NB.Ddays(shEvents(), n).map(x => ({ ...x, w: 'sh' }))).sort((a, b) => a.n - b.n);
     if (dd.length) s += '<div class="chips ddays">' + dd.map(x => '<button data-dd="' + x.w + '|' + esc(x.ev.id) + '|' + NB.D(NB.addDays(NB.dayOf(n), x.n)) + '"><b>' + NB.DdayText(x.n) + '</b><span>' + esc(x.ev.title) + '</span></button>').join('') + '</div>';
@@ -785,6 +787,7 @@
 
   // ---- 시작 ----
   Store.load();
+  Planner.init({ render: () => { if ($('#sheetLayer').hidden && !typing()) render(); else dirty = true; }, openSheet, closeSheet, toast }, main);
   render();
   if (Store.loggedIn()) { Store.sync(); Store.pushKeep(); }
   setInterval(tick, 15000);

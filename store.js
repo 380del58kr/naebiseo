@@ -224,5 +224,5 @@ const Store = (() => {
     if (again) { again = false; syncTimer = setTimeout(sync, 400); }
   }
 
-  return Object.assign(S, { load, changed, saveNow, unlock, lock, locked, memoLocked, loggedIn, login, changePw, normUrl, logout, sync, fileText, mergeRemote, canPush, pushOn, pushStart, pushStop, pushKeep, get, put });
+  return Object.assign(S, { token, api, load, changed, saveNow, unlock, lock, locked, memoLocked, loggedIn, login, changePw, normUrl, logout, sync, fileText, mergeRemote, canPush, pushOn, pushStart, pushStop, pushKeep, get, put });
 })();
