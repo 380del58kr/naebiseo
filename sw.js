@@ -1,5 +1,5 @@
 // 내비서 웹앱 - 인터넷이 없어도 열리게 화면 파일을 담아 둔다. 기록(온라인 자료)은 담지 않는다.
-const CACHE = 'naebiseo-v2027.01.01.1700';
+const CACHE = 'naebiseo-v2027.01.01.1341';
 const FILES = ['./', 'index.html', 'style.css', 'config.js', 'core.js', 'quick.js', 'store.js', 'planner.js', 'cute3d.js', 'planner.css', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
